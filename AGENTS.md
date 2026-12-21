@@ -1,0 +1,202 @@
+# AGENTS.md — Strongback 多 Agent 协同开发规范
+
+> 本文档是 **Strongback** 仓库的最高优先级工程契约。任何接入本项目的 AI Agent（Google Antigravity、Codex、Claude Code、DeepSeek Harness 等）在修改代码、重构接口或提交变更前，**必须完整阅读并严格遵守本文档**。
+
+---
+
+## 1. 项目一句话定位
+
+**Strongback** 是一个面向 PC 研发排障（默认场景：**Python / Git / `pytest`**）的**桌面端 Agent Harness 工作台**，采用双进程解耦架构：
+
+- **桌面外壳（`desktop/`）**：Electron + React + TypeScript + Vite（三栏工作台：任务与能力开关、四阶段闭环与人工审批、实时 Trace 与离线 Replay）。
+- **核心运行时（`src/strongback/`）**：Python 3.11+ **零第三方运行时依赖** Sidecar，通过本地 `127.0.0.1` HTTP REST + SSE 驱动，同时保留 CLI 供 `pytest` 与 CI 离线门禁调用。
+
+---
+
+## 2. 不可违背的架构铁律（Hard Constraints）
+
+任何 Agent **严禁**以“更方便”或“最佳实践”为由违反以下约束（如需变更，必须先征得人类维护者书面同意）：
+
+1. **Python 内核零第三方运行时依赖**：`src/strongback/` 仅允许使用 Python 3.11+ 标准库及内置 `sqlite3`（FTS5）。**严禁**引入 `langchain`、`langgraph`、`openai`、`httpx`、`fastapi`、`pydantic`、`typer`、`pyyaml` 等第三方包。开发测试仅允许使用 `pytest`。
+2. **业务场景固定为 PC 通用研发（Python / Git / `pytest`）**：严禁将默认 Skills、知识库或示例工作区改回 Android / Kotlin / Gradle。
+3. **纯事件溯源（Event Sourcing）**：`runs/<run_id>/events.jsonl` 是运行态的**唯一真相源**。严禁在内存或独立 SQLite 状态表中保存可恢复状态；所有 `resume` 与 `replay` 必须从 `events.jsonl` 确定性重建。
+4. **Skills 必须两段式加载**：初始 System Prompt 仅注入所有 Skill 的 `name + description` 目录（Catalog），严禁把多个 `SKILL.md` 正文全量塞入 System Prompt；仅进入对应阶段时按需注入匹配 Skill 正文。
+5. **Electron 安全隔离**：渲染进程必须保持 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`。严禁在 React 代码中直接操作文件系统或 `child_process`；仅允许通过 `desktop/electron/preload.ts` 的 `contextBridge` 暴露最小接口。
+6. **默认离线确定性**：单元测试与 CI 必须 100% 离线可复现（使用 `ScriptedModel` 与本地 Mock MCP Server），严禁让测试依赖真实大模型 API Key 或外网访问。
+7. **工具失败不崩溃**：工具执行异常、权限拒止、路径越界或模型输出非法 JSON 时，必须转为结构化 Observation 回喂模型，严禁未捕获异常导致整个 Agent Loop 崩盘。
+
+---
+
+## 3. 仓库结构与文档索引
+
+开始任务前，按需查阅 `docs/` 中的详细设计文档，不要凭空猜测需求：
+
+```text
+D:\Strongback\
+├── AGENTS.md                       # 本文件（所有 Agent 必读总纲）
+├── CLAUDE.md                       # 指向 AGENTS.md 的薄桥接文件
+├── Strongback-实施指南.md           # 全局实施路线图
+├── docs/
+│   ├── 01-产品设计与技术方案.md     # 双进程架构、REST+SSE 契约、MCP、ADR
+│   ├── 02-项目计划.md               # Phase 0–5 WBS 任务拆解与排期
+│   ├── 03-UI-UX设计.md              # Electron 三栏布局、审批条、CLI 规范
+│   ├── 04-开发文档.md               # 模块接口、事件 Schema、Electron 边界
+│   └── 05-测试文档.md               # L1–L4 测试矩阵与四层评测门禁
+├── src/strongback/                 # Python 零依赖 Harness 内核
+├── desktop/                        # Electron + React + TS 桌面工程（Phase 2 初始化）
+├── skills/                         # PC 排障 Skills（env-build-doctor / traceback-diagnose / code-review）
+├── knowledge/                      # 带 source URL 的 Python / Git / pytest 知识文档
+├── examples/demo_py_workspace/     # 真实可跑 pytest 的演示工程
+└── tests/                          # pytest 自动化测试套件
+```
+
+---
+
+## 4. 跨模块核心契约（禁止擅自修改字段名与语义）
+
+多 Agent 并行开发时，以下接口与数据结构作为稳定契约冻结：
+
+### 4.1 事件日志 Schema（`runs/<run_id>/events.jsonl`）
+每行一条独立 UTF-8 JSON，写入后必须执行 `flush()` + `os.fsync()`，`seq` 从 `1` 起严格连续递增：
+
+```json
+{"seq": 1, "ts": "2026-12-21T14:48:00.123456+08:00", "kind": "stage/start", "stage": "issue_diagnosis", "payload": {}}
+```
+
+合法 `kind` 集合（已定义在 `src/strongback/store.py`）：
+- 生命周期：`run/start`、`run/finish`、`run/error`
+- 阶段流转：`stage/start`、`stage/end`、`stage/retry`
+- 推理与工具：`model/reply`、`tool/call`、`tool/result`
+- 人工审批：`approval/requested`、`approval/resolved`
+
+### 4.2 四阶段流水线与 Stage ACL 权限矩阵
+标准阶段名称（严格小写下划线）：`issue_diagnosis` → `coding` → `review` → `validation`（支持 `max_retries = 2` 有界回退至 `coding`）。
+
+| 阶段 (`stage`) | 允许工具（Stage ACL） | 必填结构化交接契约字段 |
+|---|---|---|
+| `issue_diagnosis` | 只读：`read_file`, `list_files`, `search_docs` + 只读 MCP | `hypotheses`, `evidence`, `next_action` |
+| `coding` | 读写：增加 `edit_file`, `write_file` + 授权 MCP | `modified_files`, `patch_summary` |
+| `review` | 只读 + `git_diff` | `checks`（含 `status: PASS\|BLOCK`, `file_line`, `issue`, `fix`） |
+| `validation` | 只读 + `run_tests` | `command`, `exit_code`, `failed_cases` |
+
+### 4.3 Context Budget 与安全边界
+- **工具输出截断**：超过 `4000` 字符时保留头尾各 `1500` 字符并插入截断提示。
+- **阶段切换交接**：仅注入上一阶段通过校验的结构化契约，不透传上一阶段原始对话历史。
+- **路径沙箱**：所有文件操作必须先经 `Workspace.resolve_safe(path)` 校验位于 `workspace_root` 内，拦截 `../` 与越界符号链接。
+- **精准编辑**：`edit_file` 目标片段在文件中出现次数必须严格为 `1`（`0` 次或 `>= 2` 次均报错并提示行号）。
+- **高危审批**：桌面模式下 `edit_file` / `write_file` / `run_tests` 及写类型 MCP 工具触发 `approval/requested` 并挂起线程，等待 `POST /api/runs/{id}/approve` 写入 `approval/resolved` 后唤醒。
+
+### 4.4 Sidecar 握手与 REST + SSE 契约
+- 启动命令：`python -m strongback serve --port 0 --parent-pid <electron_pid>`
+- 就绪输出（`stdout` 单行）：`STRONGBACK_READY {"port": <int>, "pid": <int>}`
+- 鉴权：读取环境变量 `STRONGBACK_TOKEN`，所有受保护端点校验 `Authorization: Bearer <token>`（SSE 支持 `?token=<token>`）。
+- 标准路由：
+  - `GET /api/health`
+  - `GET /api/capabilities`
+  - `GET / POST /api/runs`
+  - `GET /api/runs/{id}/events?after_seq=<int>`（SSE）
+  - `POST /api/runs/{id}/resume`
+  - `GET /api/runs/{id}/replay`
+  - `POST /api/runs/{id}/approve`
+  - `POST /api/shutdown`
+
+### 4.5 分层评测门禁指标
+评测必须对比 `baseline`、`skills_only`、`full` 三组配置，权重固定为：**契约合规 20% + 过程规范 20% + 知识溯源 30% + 验证结果 30%**。门禁要求：`full >= 0.85`、`baseline <= 0.20`、差值 `>= 0.50`。
+
+---
+
+## 5. 编码与风格规范
+
+- **语言规范**：所有注释、Docstring、文档、提交说明与对外中文错误提示统一使用**简体中文**；保留编程语言关键字、品牌名（`Electron`, `React`, `Python`, `GitHub` 等）及国际标准缩写（`API`, `MCP`, `CLI`, `SSE`, `JSON`, `ACL`, `CI`）。
+- **Python 风格**：
+  - 每个模块顶部统一写 `from __future__ import annotations`。
+  - 所有公共函数与方法必须带完整类型注解。
+  - 严禁裸 `except: pass` 静默吞异常；必须转为结构化错误或显式抛出自定义异常（如 `EventStoreError`）。
+  - 优先扁平实现（如 `dict[str, ToolHandler]` 工具分发），避免过度分层与无意义设计模式。
+- **TypeScript / React 风格（`desktop/`）**：
+  - 开启 TypeScript 严格模式（`strict: true`），禁止使用 `any` 掩盖后端 API 契约。
+  - 前端所有 API 类型与 `src/strongback/server.py` 严格一一对应。
+- **Git 提交规范**：遵循 Conventional Commits，例如：
+  - `feat(model): implement ScriptedModel and OpenAICompatModel`
+  - `fix(tools): block symlink path traversal outside workspace`
+  - `test(harness): add crash resume idempotency and JSON self-heal tests`
+
+---
+
+## 6. 环境与验证命令（Windows PowerShell）
+
+运行任何测试或提交代码前，必须在根目录执行验证：
+
+```powershell
+Set-Location D:\Strongback
+
+# Python 内核测试（所有涉及 src/strongback/ 的改动必须全绿）
+$env:PYTHONPATH = "src"
+python -m pytest -v
+
+# CLI 冒烟验证
+python -m strongback --version
+
+# 桌面端检查（Phase 2 初始化 desktop/ 后启用）
+# Set-Location D:\Strongback\desktop
+# npx tsc --noEmit
+# npm run build
+```
+
+**零假定原则**：严禁在未运行 `pytest` 的情况下宣称“已完成”或“测试通过”；若当前执行环境无终端权限，必须明确列出待人类执行的验证命令。
+
+---
+
+## 7. 多 Agent 协同与交接协议（Handoff Protocol）
+
+由于本项目会由多个 Agent 交替或并行推进，每个 Agent 必须遵守以下协作流程：
+
+### 7.1 开工前检查（Pre-flight）
+1. 执行 `git status` 和 `git log -n 5 --oneline`，确认仓库最新真实状态，**不信任过时的记忆**。
+2. 核对下方「第 8 节：模块推进状态表」，只认领依赖已就绪的模块，避免越级实现未定契约。
+3. 先跑一遍 `python -m pytest -v`，确认基线全绿后再动代码。
+
+### 7.2 开发中边界控制（Scope Discipline）
+- **最小改动原则**：一次任务只聚焦 1～2 个紧耦合模块，不要顺手格式化或重写其他 Agent 正在负责的无关文件。
+- **不破坏公共接口**：若确需修改 `Event` 字段、Sidecar 路由或阶段契约，必须同步更新 `docs/04-开发文档.md`、`AGENTS.md` 以及全部关联测试。
+- **单模块一测试**：每新增一个 `src/strongback/<mod>.py`，必须在同一次交付中配套 `tests/test_<mod>.py`，覆盖正常路径与故障注入路径。
+
+### 7.3 完工交接（Handoff）
+每次交付完成后，必须：
+1. 更新下方「第 8 节：模块推进状态表」中对应条目的状态（`[ ]` → `[x]`）。
+2. 在回复末尾按以下精简格式输出交接摘要，方便下一个 Agent 无缝接手：
+   - **已完成**：修改/新增的文件路径与核心能力
+   - **已验证**：实际运行的测试命令与通过数量
+   - **接口变更**：是否有新增/调整契约（无则写“无”）
+   - **下一步建议**：下一个按依赖顺序最适合认领的模块
+
+---
+
+## 8. 模块推进状态表（实时维护）
+
+> Agent 每次完成一个里程碑提交前，请同步勾选本表。
+
+- **Phase 0：仓库骨架与文档基线**
+  - [x] `pyproject.toml`、`README.md`、`.gitignore`、`LICENSE`、`.github/workflows/ci.yml`
+  - [x] `docs/01~05` 对齐 Electron + Python Sidecar + PC 通用场景 + `stdio` MCP
+  - [x] `AGENTS.md` 与 `CLAUDE.md` 多 Agent 协同规范
+- **Phase 1（Week 1）：Python 内核底座与最小 Sidecar**
+  - [x] `src/strongback/store.py` + `tests/test_store.py`
+  - [ ] `src/strongback/model.py` + `tests/test_model.py`（`ModelProtocol` / `ScriptedModel` / `OpenAICompatModel`）
+  - [ ] `src/strongback/harness.py` + `tests/test_harness.py`（Loop / Tool 自愈 / Context Budget / `resume` / `replay`）
+  - [ ] `src/strongback/server.py` + `cli.py` + `tests/test_server.py`（HTTP+SSE / `STRONGBACK_READY` / Bearer 鉴权 / 父进程回收）
+- **Phase 2（Week 2）：两段式 Skills、FTS5 知识库与 Electron 骨架**
+  - [ ] `src/strongback/skills.py` + `skills/*/SKILL.md` + `tests/test_skills.py`
+  - [ ] `src/strongback/knowledge.py` + `knowledge/*.md` + `tests/test_knowledge.py`
+  - [ ] `desktop/` 初始化（`main.ts` / `sidecar.ts` / `preload.ts` / 三栏布局与 SSE 联调）
+- **Phase 3（Week 3）：四阶段有界闭环、安全沙箱与中栏交互**
+  - [ ] `src/strongback/tools.py` + `tests/test_tools.py`（7 工具 / 路径沙箱 / Stage ACL / 审批挂起）
+  - [ ] `src/strongback/pipelines.py` + `examples/demo_py_workspace/` + `tests/test_pipelines.py`
+  - [ ] 桌面端中栏（四阶段进度条 / 重试连线 / Diff 卡片 / 审批条）
+- **Phase 4（Week 4）：零依赖 `stdio` MCP 与右栏 Trace 回放**
+  - [ ] `src/strongback/mcp_client.py` + Mock MCP Server + `tests/test_mcp.py`
+  - [ ] 桌面端左栏能力开关 + 右栏离线 `Replay` 面板
+- **Phase 5（Week 5–6）：分层评测、CI 门禁与打包发布**
+  - [ ] `src/strongback/eval.py` + `reports/report.md` + `tests/test_eval.py`
+  - [ ] `.github/workflows/ci.yml` 升级（Python 测试 + 评测门禁 + Electron 构建检查）
+  - [ ] Windows `.exe` 打包与 `v0.1.0` 发布

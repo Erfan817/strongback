@@ -12,3 +12,10 @@ runs/
 *.sqlite3
 .DS_Store
 Thumbs.db
+
+# Desktop (Electron + Vite)
+desktop/node_modules/
+desktop/dist/
+desktop/dist-electron/
+desktop/release/
+*.tsbuildinfo

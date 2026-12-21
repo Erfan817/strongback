@@ -1,107 +1,81 @@
 # Strongback UI / UX 设计规范
 
-> 定位：以 **CLI 终端体验** 为核心（借鉴 `earendil-works/pi` 与 `Claude Code` 的信息密度控制），兼顾人机可读性与脚本可解析性。
+> 主界面：**Electron 三栏 Agent Harness 工作台**  
+> 辅助界面：**`strongback` CLI**（面向 `pytest`、CI 门禁与无头调试）
 
 ---
 
-## 1. 设计原则
+## 1. 设计理念
 
-1. **零噪音、高信噪比**：默认隐藏冗长的原始 JSON 与全量文件内容，仅展示当前阶段、关键动作摘要、状态徽章与耗时/Token 指标。
-2. **渐进式披露（Progressive Disclosure）**：日常运行看简洁进度流；排障时通过 `strongback trace --verbose` 展开完整事件负载。
-3. **人类与机器双友好**：终端交互支持 ANSI 彩色排版（自动检测 `isatty` 与 `NO_COLOR` 环境变量）；同时提供 `--json` 输出模式供 CI 或上层脚本消费。
-4. **安全操作显式确认与清晰拒止**：默认禁用 Shell 执行，未授权调用时给出可直接复制执行的修复提示，而不是冷冰冰的栈跟踪。
+不做“又一个单栏聊天框”。Strongback 桌面端的核心设计目标是让 **Harness 底层机制肉眼可见**：
+1. **状态透明**：当前处于四阶段哪一步、触发过几次重试、注入了哪份 Skill、消耗了多少 Token，一眼可见。
+2. **安全可控**：高危操作（写文件、执行 `pytest`）以清晰的内联审批条呈现，而非静默执行或让用户背 CLI 参数。
+3. **排障直觉**：右栏事件流与中栏执行卡片双向联动，点任意历史 Run 即可零消耗离线 `Replay`。
 
 ---
 
-## 2. CLI 命令信息架构
+## 2. Electron 三栏工作台布局
+
+```text
++-----------------------------------------------------------------------------------+
+| Strongback v0.1.0  |  Workspace: D:\demo_py_workspace [切换]  | Sidecar: ● Ready   |
++--------------------+--------------------------------------+-----------------------+
+| 左栏 (240px)       | 中栏 (自适应主工作区)                  | 右栏 (340px)          |
+|                    |                                      |                       |
+| [+ 新建任务]        | [1.诊断 ✓]─>[2.编码 ●]─>[3.审查]─>[4.验证]| Trace 透视 [实时/回放] |
+|                    |              ▲    └─(重试 1/2)─┘     |                       |
+| 历史 Runs           |                                      | #01 STAGE_START       |
+| ● sb-003 RUNNING   | > Tool: read_file(src/calc.py)  3ms  | #02 TOOL_CALL         |
+| ✓ sb-002 PASS      | > Tool: search_docs("pytest")   5ms  | #03 TOOL_OK (3 hits)  |
+| ! sb-001 INTERRUPT |                                      | #04 STAGE_END [PASS]  |
+|   [▶ Resume 续跑]  | ┌─ 待审批：edit_file ──────────────┐  | #05 APPROVAL_REQ  ◀── |
+|                    | │ 目标: src/calc.py (+2 / -1)      │  |                       |
+| 能力开关 (A/B)      | │ - return a / b                   │  | ─── 节点详情 ────────  |
+| [x] Skills (3)     | │ + return a / b if b else 0       │  | 注入 Skill:           |
+| [x] FTS5 知识库(4)  | │        [拒绝]      [允许执行]     │  |  traceback-diagnose   |
+| [x] MCP (1 server) | └──────────────────────────────────┘  | 来源引用:             |
+| [x] 高危操作需审批  |                                      |  https://docs.python..|
++--------------------+--------------------------------------+-----------------------+
+```
+
+---
+
+## 3. 核心交互流程规范
+
+### 3.1 左栏：任务控制与能力开关
+- **Workspace 切换**：点击后调用 Electron 原生目录选择对话框，自动校验目录存在性并展示当前 Git 分支。
+- **历史 Runs 列表**：展示 `PASS`（绿）、`FAIL`（红）、`RUNNING`（蓝）、`WAITING_APPROVAL`（琥珀）、`INTERRUPTED`（灰）五种状态徽章；对 `INTERRUPTED` 任务直接显示 **「Resume 续跑」** 按钮。
+- **能力开关**：勾选框实时控制新任务的 `enable_skills`、`enable_knowledge`、`enable_mcp` 与 `require_approval`，直观演示 A/B 对比效果。
+
+### 3.2 中栏：四阶段闭环与人工审批
+- **四阶段状态条**：顶部固定展示 `Issue Diagnosis → Coding → Review → Validation`。发生 Review `BLOCK` 或 Validation 失败回退时，高亮显示回退连线与当前重试次数（如 `Retry 1/2`）。
+- **工具调用卡片**：默认折叠为单行（工具名、关键参数、耗时、是否截断），点击展开完整入参与输出；`edit_file` / `git_diff` 使用红绿 Unified Diff 视图渲染。
+- **人工审批条**：收到 `approval/requested` 事件后，中栏底部平滑弹出审批卡片，展示目标文件 Diff 预览或完整 `pytest` 命令，提供 **「允许」** 与 **「拒绝（可填原因）」** 两个按钮；决策后卡片冻结为已审批记录。
+
+### 3.3 右栏：Trace 时间线与离线 Replay
+- **实时模式**：随 SSE 推送自动滚动，显示事件序号 `#seq`、相对耗时、事件类型与 Token 消耗。
+- **节点透视**：点击任意事件节点，下半区展示对应 Payload、该阶段实际注入的 `SKILL.md` 名称、Context 截断标记，以及可点击跳转的知识库 `source` URL。
+- **离线 Replay**：选中任意历史 Run 点击「Replay」，按序重放整条时间线且顶部明确标注 `OFFLINE REPLAY · 0 API CALLS`。
+
+---
+
+## 4. 底层 CLI 视图规范（供 `pytest` 与 CI 使用）
+
+保留零依赖 CLI 子命令，输出支持 `--json` 供自动化脚本消费：
 
 ```text
 strongback
+├── serve      [--port 0] [--parent-pid PID] [--runs-dir runs]
 ├── run        --issue "..." [--workspace .] [--model scripted|openai] [--allow-shell] [--run-id ID]
 ├── resume     --run-id ID [--allow-shell]
 ├── trace      --run-id ID [--verbose] [--json]
 ├── replay     --run-id ID
 ├── skills     {list | show <name>}
 ├── knowledge  {index | search <query> [-k 3]}
-└── eval       [--tasks 20] [--out reports/report.md]
+└── eval       [--tasks 15] [--out reports/report.md] [--min-full-pass 0.85]
 ```
 
----
-
-## 3. 终端运行时交互设计（`run` / `resume`）
-
-### 3.1 运行启动横幅
-```text
-Strongback v0.1.0 | Run ID: sb-20261221-a1b2 | Model: scripted | Shell: DISABLED
-Workspace: D:\Strongback\examples\demo_android
-------------------------------------------------------------------------
-```
-
-### 3.2 四阶段流转与工具调用呈现
-每个阶段切换时输出醒目的阶段头，工具调用采用单行紧凑格式（含耗时与状态）：
-```text
-[Stage 1/4] Issue Diagnosis (skill: logcat-diagnose)
-  -> read_file(app/build.gradle.kts) .................... OK (42 lines, 3ms)
-  -> search_docs("Could not resolve dependency") ........ OK (3 hits, 5ms)
-  [PASS] Contract verified: 2 hypotheses, 1 source cited | 184 tokens | 0.12s
-
-[Stage 2/4] Coding (skill: gradle-build-doctor)
-  -> read_file(gradle/libs.versions.toml) ............... OK (28 lines, 2ms)
-  -> edit_file(gradle/libs.versions.toml) ............... OK (+1/-1 lines, 4ms)
-  [PASS] Contract verified: 1 file modified | 210 tokens | 0.15s
-
-[Stage 3/4] Review (skill: compose-review)
-  -> git_diff() ......................................... OK (+1/-1, 18ms)
-  [BLOCK] Found 1 blocking issue -> Retry Coding (1/2)
-         [BLOCK] gradle/libs.versions.toml:14 | Version downgrade breaks KSP
-```
-
-### 3.3 最终汇总卡片
-```text
-------------------------------------------------------------------------
-Run Completed: PASS (4 stages, 1 retry)
-Total Steps: 9 | Total Tokens: 842 | Elapsed: 0.64s
-Event Log: runs/sb-20261221-a1b2/events.jsonl
-Next: strongback trace --run-id sb-20261221-a1b2
-```
-
----
-
-## 4. `trace` 时间线可视化排版
-
-`strongback trace --run-id <id>` 将 `events.jsonl` 渲染为结构化时间线，帮助开发者 5 秒内定位卡点或失败原因：
-
-```text
-Trace: sb-20261221-a1b2 (status: PASS, events: 18, duration: 640ms)
-
-#01  00:00.000  [STAGE_START]  issue_diagnosis
-#02  00:00.012  [TOOL_CALL]    read_file {"path": "app/build.gradle.kts"}
-#03  00:00.015  [TOOL_OK]      42 lines (truncated: false)
-#04  00:00.045  [TOOL_CALL]    search_docs {"query": "gradle dependency"}
-#05  00:00.050  [TOOL_OK]      3 chunks (sources: 2)
-#06  00:00.120  [STAGE_END]    issue_diagnosis [PASS]
-...
-#11  00:00.380  [STAGE_RETRY]  review -> coding (attempt 1/2: Version downgrade)
-```
-
----
-
-## 5. 错误与安全边界提示 UX
-
-所有拦截与异常必须遵循 **「发生了什么 + 为什么被拦 + 下一步怎么修」** 三段式文案：
-
-| 触发场景 | 终端提示文案示例 |
-|---|---|
-| 未开 `--allow-shell` 调用 `run_tests` | `[DENIED] Tool 'run_tests' is disabled in safe mode. Re-run with --allow-shell to permit test execution.` |
-| 路径逃逸 `../../etc/passwd` | `[SANDBOX] Access denied: '../../etc/passwd' resolves outside workspace root.` |
-| `edit_file` 匹配多处 | `[EDIT_ERROR] Target snippet matched 3 locations in MainActivity.kt (lines 12, 45, 89). Provide more surrounding context.` |
-| 断点续跑无未完成任务 | `[INFO] Run 'sb-20261221-a1b2' already finished at 2026-12-21T14:10:02. Use 'trace' or 'replay' to inspect.` |
-
----
-
-## 6. 未来可选扩展：只读 Web Trace Viewer（v0.2+）
-
-当前阶段严格保持零依赖 CLI；后续如需增强演示效果，可基于 Python 内置 `http.server` 提供单页只读看板：
-- 左侧：Runs 列表与状态筛选（PASS / FAIL / INTERRUPTED）。
-- 中部：四阶段瀑布流与重试回退连线。
-- 右侧：点击任意事件节点查看模型 Prompt、Tool Call 入参与 FTS5 命中的知识来源链接。
+错误拦截文案统一遵循 **「发生了什么 + 原因 + 修复建议」** 三段式：
+- `[DENIED] Tool 'run_tests' requires approval or --allow-shell.`
+- `[SANDBOX] Access denied: '../../etc/passwd' resolves outside workspace root.`
+- `[EDIT_ERROR] Target snippet matched 2 locations in app.py (lines 14, 42). Provide more context.`
