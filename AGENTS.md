@@ -170,6 +170,17 @@ python -m strongback --version
    - **接口变更**：是否有新增/调整契约（无则写“无”）
    - **下一步建议**：下一个按依赖顺序最适合认领的模块
 
+### 7.4 DeepSeek Harness (DSH) 任务派发与 MCP 协同协议
+- **MCP 直接派发能力**：当前协同环境中已接入 `dsh-baton` MCP 服务（包含 `dsh_call`、`dsh_send`、`dsh_wait`、`dsh_read_session` 等工具）。主 Agent 可直接通过 MCP 给 DeepSeek Harness (DSH) 创建会话并派发独立任务。
+- **推荐派发场景（解耦杂务）**：
+  1. `examples/demo_py_workspace/` 真实排障用例与测试夹具的搭建。
+  2. `knowledge/*.md` 知识库素材整理与外部 `source` 溯源标注。
+  3. `skills/*/SKILL.md` 的草稿起草与格式标准化。
+  4. 边界用例、压力测试与文档契约双向校验。
+- **派发与验收规范**：
+  - 派发时必须明确：目标文件绝对/相对路径、架构铁律（Python 零依赖）、交接契约格式以及验证命令（`pytest`）。
+  - DSH 执行完毕后，主 Agent 负责拉取会话产出并在主分支运行基线验证（`pytest` 全绿），确认符合契约后再记录进状态表。
+
 ---
 
 ## 8. 模块推进状态表（实时维护）
@@ -182,9 +193,9 @@ python -m strongback --version
   - [x] `AGENTS.md` 与 `CLAUDE.md` 多 Agent 协同规范
 - **Phase 1（Week 1）：Python 内核底座与最小 Sidecar**
   - [x] `src/strongback/store.py` + `tests/test_store.py`
-  - [ ] `src/strongback/model.py` + `tests/test_model.py`（`ModelProtocol` / `ScriptedModel` / `OpenAICompatModel`）
-  - [ ] `src/strongback/harness.py` + `tests/test_harness.py`（Loop / Tool 自愈 / Context Budget / `resume` / `replay`）
-  - [ ] `src/strongback/server.py` + `cli.py` + `tests/test_server.py`（HTTP+SSE / `STRONGBACK_READY` / Bearer 鉴权 / 父进程回收）
+  - [x] `src/strongback/model.py` + `tests/test_model.py`（`ModelProtocol` / `ScriptedModel` / `OpenAICompatModel`）
+  - [x] `src/strongback/harness.py` + `tests/test_harness.py`（Loop / Tool 自愈 / Context Budget / `resume` / `replay`）
+  - [x] `src/strongback/server.py` + `cli.py` + `tests/test_server.py`（HTTP+SSE / `STRONGBACK_READY` / Bearer 鉴权 / 父进程回收）
 - **Phase 2（Week 2）：两段式 Skills、FTS5 知识库与 Electron 骨架**
   - [ ] `src/strongback/skills.py` + `skills/*/SKILL.md` + `tests/test_skills.py`
   - [ ] `src/strongback/knowledge.py` + `knowledge/*.md` + `tests/test_knowledge.py`
