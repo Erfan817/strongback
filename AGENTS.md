@@ -40,8 +40,9 @@ D:\Strongback\
 │   ├── 01-产品设计与技术方案.md     # 双进程架构、REST+SSE 契约、MCP、ADR
 │   ├── 02-项目计划.md               # Phase 0–5 WBS 任务拆解与排期
 │   ├── 03-UI-UX设计.md              # Electron 三栏布局、审批条、CLI 规范
-│   ├── 04-开发文档.md               # 模块接口、事件 Schema、Electron 边界
-│   └── 05-测试文档.md               # L1–L4 测试矩阵与四层评测门禁
+│   ├── 04-开发文档.md # 模块接口、事件 Schema、Electron 边界
+│   ├── 05-测试文档.md # L1–L4 测试矩阵与四层评测门禁
+│   └── 06-发布说明.md # 版本发布记录、验证结果与已知限制
 ├── src/strongback/                 # Python Harness 内核（LangGraph 编排 + 标准库基础设施）
 ├── desktop/                        # Electron + React + TS 桌面工程（Phase 2 初始化）
 ├── skills/                         # PC 排障 Skills（env-build-doctor / traceback-diagnose / code-review）

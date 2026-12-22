@@ -20,6 +20,8 @@ extraResources:
     to: sidecar/knowledge
   - from: ../examples/demo_py_workspace
     to: sidecar/examples/demo_py_workspace
+  - from: ../LICENSE
+    to: LICENSE
 
 asar: true
 

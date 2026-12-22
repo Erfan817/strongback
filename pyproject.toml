@@ -7,7 +7,7 @@ name = "strongback"
 version = "0.1.0"
 description = "LangGraph-orchestrated, event-sourced deterministic Agent Harness for engineering workflows"
 readme = "README.md"
-license = {text = "MIT"}
+license = {text = "AGPL-3.0-only"}
 requires-python = ">=3.11"
 dependencies = ["langgraph"]
 

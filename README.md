@@ -187,6 +187,20 @@ python -m strongback resume --run-id <run_id>
 
 完整逐题明细见 [reports/report.md](reports/report.md)。评测 100% 离线确定性执行，不依赖真实大模型 API Key 或外网。
 
+## 发布说明
+
+### v0.1.0 — 2026-12-22
+
+首个 Windows 桌面端版本：
+
+- 交付 `Strongback-0.1.0-Setup.exe`（Windows x64 NSIS 安装包），内置 Sidecar、Skills、知识库与演示工作区，无需本机预装 Python。
+- 完成四阶段闭环、事件溯源 `resume` / `replay`、两段式 Skills、SQLite FTS5 知识库、`stdio` MCP、桌面端审批与 Trace 工作台。
+- 分层评测门禁通过：`full pass@1 = 1.00`、`baseline pass@1 = 0.00`、差值 `1.00`。
+- 安装包随附 `LICENSE`，项目采用 GNU AGPL v3.0（`AGPL-3.0-only`）。
+- 已知限制：暂未配置代码签名，5 分钟演示视频尚未录制。
+
+完整发布说明与 SHA-256 校验信息见 [docs/06-发布说明.md](docs/06-发布说明.md)，历史版本见 [GitHub Releases](https://github.com/Erfan817/strongback/releases)。
+
 ## 项目结构
 
 ```text
@@ -258,7 +272,10 @@ npm run dist:win
 - [UI / UX 设计](docs/03-UI-UX设计.md)：三栏布局、审批条与 CLI 规范
 - [开发文档](docs/04-开发文档.md)：模块接口、事件 Schema 与 Electron 边界
 - [测试文档](docs/05-测试文档.md)：L1–L4 测试矩阵与评测门禁
+- [发布说明](docs/06-发布说明.md)：版本发布记录、验证结果与已知限制
 
 ## License
 
-[MIT](LICENSE) © 2026 Strongback Contributors
+[GNU Affero General Public License v3.0](LICENSE)（`AGPL-3.0-only`）© 2026 Strongback Contributors
+
+本项目以 AGPL-3.0-only 许可开源。若修改本软件并通过网络向用户提供其功能，需按许可证要求向用户提供对应源代码。
