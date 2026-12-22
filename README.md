@@ -261,4 +261,6 @@ npm run dist:win
 
 ## License
 
-[MIT](LICENSE) © 2026 Strongback Contributors
+[GNU Affero General Public License v3.0](LICENSE)（`AGPL-3.0-only`）© 2026 Strongback Contributors
+
+本项目以 AGPL-3.0-only 许可开源。若修改本软件并通过网络向用户提供其功能，需按许可证要求向用户提供对应源代码。
