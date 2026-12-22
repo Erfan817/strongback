@@ -213,4 +213,5 @@ python -m strongback --version
   - [x] `src/strongback/eval.py` + `reports/report.md` + `tests/test_eval.py`
   - [x] `.github/workflows/ci.yml` 升级（Python 测试 + 评测门禁 + Electron 构建检查）
   - [x] Windows `.exe` 打包（PyInstaller Sidecar + `electron-builder` NSIS）
-  - [ ] 录制演示视频并发布 `v0.1.0`
+  - [x] 发布 `v0.1.0` GitHub Release（Windows NSIS 安装包）
+  - [ ] 录制 5 分钟演示视频
