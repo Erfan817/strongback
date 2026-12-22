@@ -5,11 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "strongback"
 version = "0.1.0"
-description = "Zero-dependency, event-sourced deterministic Agent Harness for engineering workflows"
+description = "LangGraph-orchestrated, event-sourced deterministic Agent Harness for engineering workflows"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["langgraph"]
 
 [project.scripts]
 strongback = "strongback.cli:main"

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="t">
+  <title id="t">概念 3：方括号 + 对勾</title>
+  <rect width="256" height="256" rx="56" fill="#14181D"/>
+
+  <g fill="none" stroke="#F4EFE6" stroke-width="24" stroke-linejoin="miter" stroke-linecap="butt">
+    <path d="M 98 62 H 62 V 194 H 98"/>
+    <path d="M 158 62 H 194 V 194 H 158"/>
+  </g>
+  <path d="M 94 126 L 118 150 L 160 104" fill="none" stroke="#F2A33A" stroke-width="22"
+        stroke-linecap="round" stroke-linejoin="round"/></svg>

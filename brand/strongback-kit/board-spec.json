@@ -1,0 +1,37 @@
+{
+  "brand": "Strongback",
+  "tagline": "桌面端 Agent Harness 工作台",
+  "brief": "面向 PC 研发排障（Python / Git / pytest）的桌面端 Agent Harness 工作台，需要一枚在 16px 仍清晰、单色可用、并与蓝灰底色区分开的深色应用图标。",
+  "adjectives": ["稳重", "可信", "结构化", "克制", "暖"],
+  "criteria": "成功标准：四阶段闭环与验证通过一眼可辨；16px 下仍可读；单色/反白成立。",
+  "industry": "software",
+  "brand_color": "#14181D",
+  "greyscale": false,
+  "final": true,
+  "round": 2,
+  "designer": "Strongback UI",
+  "concepts": [
+    {
+      "name": "四段闭环校验",
+      "symbol": "strongback-symbol-color.svg",
+      "lockup": "strongback-horizontal-on-light.svg",
+      "symbol_on_tile": "strongback-icon.svg",
+      "symbol_on_dark": "strongback-icon.svg",
+      "lockup_on_tile": "strongback-horizontal-on-light.svg",
+      "lockup_on_dark": "strongback-horizontal.svg",
+      "stacked_on_tile": "strongback-icon.svg",
+      "idea": "四段圆环对应 Issue Diagnosis → Coding → Review → Validation，中心琥珀色对勾表示整条闭环验证通过。",
+      "rationale": [
+        "四段弧 = 四阶段闭环，中心对勾 = 验证通过",
+        "深色底板 + 暖白主体 + 琥珀点缀，在蓝灰开发者工具里一眼区分",
+        "16px 使用精简版：环更粗、缝更宽、对勾更粗",
+        "单色黑、反白、透明底符号均已生成"
+      ]
+    }
+  ],
+  "recommendation": "四段闭环校验：把 Strongback 的四阶段闭环和最终验证通过压缩成一个稳定的徽章式图标。",
+  "next_steps": [
+    "接入 Electron 构建配置（desktop/ 初始化后）",
+    "如需要，再做一套压力测试与商标检索"
+  ]
+}

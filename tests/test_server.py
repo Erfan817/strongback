@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -17,6 +18,7 @@ from typing import Any
 import pytest
 
 from strongback.cli import main as cli_main
+from strongback.model import ScriptedModel
 from strongback.server import SidecarServer, is_process_alive
 from strongback.store import EventStore
 
@@ -393,3 +395,375 @@ def test_cli_trace_replay_and_resume_offline(tmp_path: Path, capsys: pytest.Capt
     # 不存在的 run_id 返回非 0 退出码
     assert cli_main(["replay", "--run-id", "missing", "--runs-dir", str(runs_dir)]) == 1
     capsys.readouterr()
+
+
+def test_capabilities_exposes_skills_catalog_and_knowledge_stats(
+    sidecar: tuple[SidecarServer, str, str],
+) -> None:
+    """验证 /api/capabilities 返回 Skills Catalog（不含正文）与知识库统计。"""
+    _server, base_url, token = sidecar
+
+    code, caps = _http_json(f"{base_url}/api/capabilities", token=token)
+    assert code == 200
+    assert "skills_two_stage" in caps["features"]
+    assert "fts5_knowledge" in caps["features"]
+
+    skill_names = [item["name"] for item in caps["skills"]]
+    assert skill_names == ["code-review", "env-build-doctor", "traceback-diagnose"]
+    for item in caps["skills"]:
+        assert set(item.keys()) == {"name", "description", "stages"}
+    serialized = json.dumps(caps, ensure_ascii=False)
+    assert "从下往上读栈" not in serialized
+    assert "本阶段只读" not in serialized
+
+    assert caps["knowledge"]["documents"] == 4
+    assert "python-exceptions-and-tracebacks" in caps["knowledge"]["doc_ids"]
+    assert caps["mcp_servers"] == []
+
+
+def test_knowledge_search_endpoint_and_validation(
+    sidecar: tuple[SidecarServer, str, str],
+    tmp_path: Path,
+) -> None:
+    """验证 GET /api/knowledge/search 的鉴权、BM25 命中、source 返回与参数校验。"""
+    _server, base_url, token = sidecar
+    isolated_db = tmp_path / "sidecar-kb.db"
+    _server.knowledge_base.db_path = isolated_db
+
+    code, err = _http_json(f"{base_url}/api/knowledge/search?q=git+diff")
+    assert code == 401
+
+    code, payload = _http_json(
+        f"{base_url}/api/knowledge/search?q=git+diff+--staged&k=2",
+        token=token,
+    )
+    assert code == 200
+    assert payload["ok"] is True
+    assert payload["hits"]
+    assert len(payload["hits"]) <= 2
+    top = payload["hits"][0]
+    assert top["doc_id"] == "git-diff-and-safe-directory"
+    assert top["source"].startswith("https://")
+    assert top["snippet"]
+
+    code, payload = _http_json(f"{base_url}/api/knowledge/search?q=zzzzqqqxyz", token=token)
+    assert code == 200
+    assert payload["hits"] == []
+
+    bad_k, _ = _http_json(f"{base_url}/api/knowledge/search?q=git&k=abc", token=token)
+    assert bad_k == 400
+    neg_k, _ = _http_json(f"{base_url}/api/knowledge/search?q=git&k=0", token=token)
+    assert neg_k == 400
+
+
+def test_corrupt_run_log_degrades_gracefully_across_endpoints(
+    sidecar: tuple[SidecarServer, str, str],
+) -> None:
+    """单个损坏的 events.jsonl 不应拖垮列表/回放/SSE/审批接口，而是返回结构化错误。"""
+    server, base_url, token = sidecar
+    run_dir = server.runs_root / "corrupt-run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "events.jsonl").write_text(
+        '{"seq":1,"ts":"2026-12-22T00:00:00+08:00","kind":"run/start","stage":"system","payload":{}}\n'
+        "{bad json\n",
+        encoding="utf-8",
+    )
+    # 同时写入一个健康 Run，验证不会被损坏 Run 连带影响
+    healthy = EventStore(server.runs_root / "healthy-run", run_id="healthy-run")
+    healthy.append("run/start", stage="system", payload={"task": "ok"})
+
+    code, listing = _http_json(f"{base_url}/api/runs", token=token)
+    assert code == 200
+    by_id = {item["run_id"]: item for item in listing["runs"]}
+    assert by_id["healthy-run"]["status"] == "RUNNING"
+    assert by_id["corrupt-run"]["status"] == "CORRUPT"
+    assert "error" in by_id["corrupt-run"]
+
+    code, replay = _http_json(f"{base_url}/api/runs/corrupt-run/replay", token=token)
+    assert code == 404
+    assert replay["ok"] is False
+    assert "损坏" in replay["error"] or "解析失败" in replay["error"] or "不连续" in replay["error"] or replay["error"]
+
+    code, events_resp = _http_json(f"{base_url}/api/runs/corrupt-run/events", token=token)
+    assert code == 409
+    assert events_resp["ok"] is False
+
+    code, resume_resp = _http_json(
+        f"{base_url}/api/runs/corrupt-run/resume", method="POST", token=token, body={}
+    )
+    assert code == 400
+    assert resume_resp["ok"] is False
+
+    code, approve_resp = _http_json(
+        f"{base_url}/api/runs/corrupt-run/approve",
+        method="POST",
+        token=token,
+        body={"approved": True},
+    )
+    assert code == 404
+    assert approve_resp["ok"] is False
+
+
+def test_server_auto_run_pipeline_with_http_approval(
+    tmp_path: Path,
+) -> None:
+    """Sidecar 自动执行四阶段流水线：高危工具挂起，POST /approve 放行后收敛为 PASS。"""
+    from strongback.pipelines import build_server_run_factory
+    from strongback.store import EventStore
+
+    demo = Path(__file__).resolve().parents[1] / "examples" / "demo_py_workspace"
+    workdir = tmp_path / "demo"
+    shutil.copytree(demo, workdir)
+    runs_root = tmp_path / "runs"
+
+    token = "auto-run-token"
+    server = SidecarServer(
+        host="127.0.0.1",
+        port=0,
+        token=token,
+        runs_root=runs_root,
+        sse_poll_interval=0.02,
+        parent_poll_interval=0.05,
+    )
+    model = ScriptedModel(
+        [
+            json.dumps(
+                {
+                    "hypotheses": ["safe_divide 未处理除零"],
+                    "evidence": ["calc.py:7"],
+                    "next_action": "增加除零保护",
+                },
+                ensure_ascii=False,
+            ),
+            {
+                "text": "修复",
+                "tool_calls": [
+                    {
+                        "name": "edit_file",
+                        "arguments": {
+                            "path": "calc.py",
+                            "old_string": "    return numerator / denominator",
+                            "new_string": "    if denominator == 0:\n        return 0.0\n    return numerator / denominator",
+                        },
+                        "call_id": "e1",
+                    }
+                ],
+            },
+            json.dumps(
+                {"modified_files": ["calc.py"], "patch_summary": "增加除零保护"},
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "checks": [
+                        {"status": "PASS", "file_line": "calc.py:7", "issue": "无", "fix": "无需"}
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {"command": "python -m pytest -q", "exit_code": 0, "failed_cases": []},
+                ensure_ascii=False,
+            ),
+        ]
+    )
+    server.run_factory = build_server_run_factory(
+        server,
+        runs_root,
+        skill_loader=server.skill_loader,
+        knowledge_base=server.knowledge_base,
+        model=model,
+        approval_timeout=10.0,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        code, created = _http_json(
+            f"{base_url}/api/runs",
+            method="POST",
+            token=token,
+            body={"run_id": "auto-001", "task": "修复 safe_divide 除零缺陷", "workspace": str(workdir)},
+        )
+        assert code == 201
+
+        store = server.get_store("auto-001")
+        deadline = time.time() + 5
+        approved = False
+        while time.time() < deadline:
+            try:
+                state = store.rebuild_state()
+            except Exception:
+                time.sleep(0.02)
+                continue
+            if state.pending_approval and not approved:
+                approved = True
+                apr_code, apr_body = _http_json(
+                    f"{base_url}/api/runs/auto-001/approve",
+                    method="POST",
+                    token=token,
+                    body={"approved": True, "reason": "ok"},
+                )
+                assert apr_code == 200 and apr_body["approved"] is True
+            if state.is_terminal:
+                break
+            time.sleep(0.02)
+
+        # 等待后台线程收尾
+        for _ in range(200):
+            final_state = EventStore(runs_root / "auto-001", run_id="auto-001").rebuild_state()
+            if final_state.is_terminal and final_state.last_seq >= 1:
+                break
+            time.sleep(0.02)
+
+        final_state = EventStore(runs_root / "auto-001", run_id="auto-001").rebuild_state()
+        assert approved is True
+        assert final_state.status == "PASS", final_state
+        assert final_state.completed_stages == [
+            "issue_diagnosis",
+            "coding",
+            "review",
+            "validation",
+        ]
+        assert "if denominator == 0:" in (workdir / "calc.py").read_text(encoding="utf-8")
+    finally:
+        server.trigger_shutdown()
+        thread.join(timeout=3)
+        server.server_close()
+
+
+def test_capabilities_exposes_mcp_servers(tmp_path: Path) -> None:
+    """配置 --mcp-config 后 capabilities 返回 MCP Server 名称与访问级别。"""
+    cfg = tmp_path / "mcp_servers.json"
+    cfg.write_text(
+        json.dumps([{"name": "mock", "command": "python", "args": ["-m", "strongback.mock_mcp_server"]}]),
+        encoding="utf-8",
+    )
+    server = SidecarServer(
+        host="127.0.0.1",
+        port=0,
+        token="mcp-token",
+        runs_root=tmp_path / "runs",
+        mcp_servers_path=cfg,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        code, caps = _http_json(f"{base_url}/api/capabilities", token="mcp-token")
+        assert code == 200
+        assert caps["mcp_servers"] == ["mock"]
+        assert caps["mcp_server_details"] == [{"name": "mock", "access": "read", "command": "python"}]
+        assert "mcp_stdio" in caps["features"]
+        assert caps["tools"]["mcp_enabled"] is True
+
+        bad_cfg = tmp_path / "bad_mcp.json"
+        bad_cfg.write_text(json.dumps([{"name": "x", "command": "python", "access": "admin"}]), encoding="utf-8")
+        bad_server = SidecarServer(
+            host="127.0.0.1",
+            port=0,
+            token="mcp-token",
+            runs_root=tmp_path / "runs2",
+            mcp_servers_path=bad_cfg,
+        )
+        assert bad_server.mcp_configs == []
+        assert bad_server.mcp_config_error is not None
+        bad_server.server_close()
+    finally:
+        server.trigger_shutdown()
+        thread.join(timeout=3)
+        server.server_close()
+
+
+def test_server_auto_run_uses_mcp_tools(tmp_path: Path) -> None:
+    """Sidecar 自动执行时接入 stdio MCP Server，模型可调用 mcp.mock.get_issue 并落盘事件。"""
+    from strongback.mcp_client import MCPServerConfig
+    from strongback.pipelines import build_server_run_factory
+
+    demo = Path(__file__).resolve().parents[1] / "examples" / "demo_py_workspace"
+    workdir = tmp_path / "demo"
+    shutil.copytree(demo, workdir)
+    runs_root = tmp_path / "runs"
+    token = "mcp-run-token"
+
+    server = SidecarServer(
+        host="127.0.0.1",
+        port=0,
+        token=token,
+        runs_root=runs_root,
+        sse_poll_interval=0.02,
+    )
+    cfg = MCPServerConfig.from_dict(
+        {
+            "name": "mock",
+            "command": sys.executable,
+            "args": ["-m", "strongback.mock_mcp_server"],
+            "env": {"PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"), "PYTHONUTF8": "1"},
+            "access": "read",
+        }
+    )
+    model = ScriptedModel(
+        [
+            {
+                "text": "先查工单",
+                "tool_calls": [
+                    {"name": "mcp.mock.get_issue", "arguments": {"issue_id": "ISSUE-42"}, "call_id": "m1"}
+                ],
+            },
+            json.dumps(
+                {
+                    "hypotheses": ["safe_divide 未处理除零"],
+                    "evidence": ["calc.py:7"],
+                    "next_action": "修复",
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps({"modified_files": ["calc.py"], "patch_summary": "无需改动"}, ensure_ascii=False),
+            json.dumps(
+                {"checks": [{"status": "PASS", "file_line": "calc.py:7", "issue": "无", "fix": "无"}]},
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {"command": "python -m pytest -q", "exit_code": 0, "failed_cases": []},
+                ensure_ascii=False,
+            ),
+        ]
+    )
+    server.run_factory = build_server_run_factory(
+        server,
+        runs_root,
+        skill_loader=server.skill_loader,
+        knowledge_base=server.knowledge_base,
+        model=model,
+        mcp_configs=[cfg],
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        code, _ = _http_json(
+            f"{base_url}/api/runs",
+            method="POST",
+            token=token,
+            body={"run_id": "mcp-001", "task": "排查并修复除零", "workspace": str(workdir)},
+        )
+        assert code == 201
+        deadline = time.time() + 8
+        final_state = None
+        while time.time() < deadline:
+            final_state = EventStore(runs_root / "mcp-001", run_id="mcp-001").rebuild_state()
+            if final_state.is_terminal:
+                break
+            time.sleep(0.05)
+        assert final_state is not None and final_state.status == "PASS", final_state
+
+        events = EventStore(runs_root / "mcp-001", run_id="mcp-001").load_events()
+        calls = [e.payload for e in events if e.kind == "tool/call"]
+        assert calls[0]["tool"] == "mcp.mock.get_issue"
+        results = [e.payload for e in events if e.kind == "tool/result"]
+        assert results[0]["ok"] is True
+        assert "ZeroDivisionError" in results[0]["result"]["text"]
+    finally:
+        server.trigger_shutdown()
+        thread.join(timeout=3)
+        server.server_close()

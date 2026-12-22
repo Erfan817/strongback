@@ -1,0 +1,10 @@
+{
+  "servers": [
+    {
+      "name": "mock",
+      "command": "python",
+      "args": ["-m", "strongback.mock_mcp_server"],
+      "access": "read"
+    }
+  ]
+}

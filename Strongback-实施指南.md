@@ -1,26 +1,26 @@
 # Strongback 实施指南
 
 > 面向 PC 研发排障（默认场景：Python / Git / `pytest`）的 **桌面端 Agent Harness 工作台**
-> 架构：**Electron（React + TypeScript）桌面外壳 + 零第三方依赖 Python 3.11+ Sidecar 内核**
+> 架构：**Electron（React + TypeScript）桌面外壳 + LangGraph 编排的 Python 3.11+ Sidecar 内核**
 > 预计周期：5—6 周（每周 10—15 小时）
 
 ---
 
 ## 一、项目定位与核心价值
 
-**一句话**：Strongback 是一个「桌面工作台 + 确定性 Agent Runtime」双进程解耦项目。上层用 Electron 提供三栏可视化工作台（任务与开关控制、四阶段闭环与人工审批、实时 Trace 回放），底层用纯 Python 标准库 Sidecar 实现 **两段式 Skills**、**本地知识库（SQLite FTS5）**、**零依赖 `stdio` MCP Client**、**四阶段有界闭环** 与 **JSONL 事件溯源**，并配套离线 **A/B 分层评测与 CI 门禁**。
+**一句话**：Strongback 是一个「桌面工作台 + 确定性 Agent Runtime」双进程解耦项目。上层用 Electron 提供三栏可视化工作台（任务与开关控制、四阶段闭环与人工审批、实时 Trace 回放），底层用 Python Sidecar + **LangGraph** 编排四阶段流水线，实现 **两段式 Skills**、**本地知识库（SQLite FTS5）**、**`stdio` MCP Client**、**四阶段有界闭环** 与 **JSONL 事件溯源**，并配套离线 **A/B 分层评测与 CI 门禁**。
 
 ### 核心设计亮点
 
 | 维度 | Strongback 实现方案 |
 |---|---|
 | **双进程解耦** | Electron 仅负责原生窗口与交互；Python Sidecar 通过本地随机端口 REST + SSE 提供服务，CLI 保留给 `pytest` 与 CI |
-| **零框架依赖内核** | `src/strongback/` 仅依赖 Python 3.11+ 标准库与内置 `sqlite3` (FTS5)，严禁引入 LangChain / LangGraph |
+| **LangGraph 编排内核** | 编排层仅依赖 `langgraph`（及其必需依赖 `langchain-core`），`events.jsonl` 仍为唯一真相源；不引入完整 LangChain 编排层，其余基础设施保持标准库 |
 | **事件溯源与恢复** | 全量状态落盘至 `runs/<run_id>/events.jsonl`（`flush + fsync`），支持崩溃后 `resume` 幂等续跑与零模型调用 `replay` |
 | **上下文预算管理** | 工具输出头尾截断防爆窗；阶段切换仅传递校验通过的结构化交接契约，不透传全量历史对话 |
 | **四阶段有界闭环** | `Issue Diagnosis → Coding → Review → Validation`，Review `BLOCK` 或测试失败携带上下文回退至 Coding（`max_retries=2`） |
 | **安全与人工审批** | 路径沙箱 + Stage ACL 权限分级 + `edit_file` 唯一性校验；高危写文件/Shell 操作支持桌面端「允许 / 拒绝」审批挂起 |
-| **协议扩展与评测** | 零依赖 `stdio` JSON-RPC 2.0 MCP Client 接入外部工具；四层防作弊评分器 + GitHub Actions 回归门禁 |
+| **协议扩展与评测** | 标准库 `stdio` JSON-RPC 2.0 MCP Client 接入外部工具；四层防作弊评分器 + GitHub Actions 回归门禁 |
 
 ---
 
@@ -28,7 +28,7 @@
 
 | 层 | 选择 | 原则 |
 |---|---|---|
-| **内核语言与依赖** | Python 3.11+（**零第三方运行时依赖**） | 标准库 + `sqlite3` FTS5，面试/评审可零配置运行 |
+| **内核语言与依赖** | Python 3.11+ + `langgraph`（编排层唯一第三方依赖） | 基础设施、存储、MCP 与沙箱仍用标准库 + `sqlite3` FTS5 |
 | **内核服务通信** | 标准库 `ThreadingHTTPServer` + SSE | 本地 `127.0.0.1:0` 动态端口 + `STRONGBACK_TOKEN` 鉴权 |
 | **桌面外壳** | Electron + React + TypeScript + Vite | 遵循 `contextIsolation: true`、`nodeIntegration: false` 安全规范 |
 | **状态存储** | Append-only JSONL（`events.jsonl` + `fsync`） | 状态只从事件日志重建，内存不存唯一真相 |
@@ -37,7 +37,7 @@
 | **模型层** | `ScriptedModel`（离线）+ `OpenAICompatModel`（`urllib`） | 单测与 CI 100% 离线确定性运行 |
 | **测试与门禁** | `pytest` + GitHub Actions | 单元测试 + A/B 分层评测门禁 |
 
-**明确不做**：Docker / gVisor 容器沙箱、重型向量数据库、多 Agent 复杂编排、LangChain / LangGraph 框架封装。
+**明确不做**：Docker / gVisor 容器沙箱、重型向量数据库、多 Agent 复杂编排、完整 LangChain 编排/集成层封装。
 
 ---
 
@@ -52,7 +52,7 @@ D:\Strongback\
 ├── LICENSE
 ├── .gitignore
 ├── .github/workflows/ci.yml        # pytest + 离线评测回归门禁
-├── src/strongback/                 # 零依赖 Python Harness 内核
+├── src/strongback/                 # Python Harness 内核（LangGraph 编排 + 标准库基础设施）
 │   ├── __init__.py
 │   ├── __main__.py
 │   ├── store.py                    # JSONL 事件溯源存储与状态重建
@@ -64,7 +64,7 @@ D:\Strongback\
 │   ├── knowledge.py                # SQLite FTS5 知识库切片与 BM25 检索
 │   ├── tools.py                    # 路径沙箱、Stage ACL、人工审批挂起与 7 个内置工具
 │   ├── pipelines.py                # 四阶段有界闭环状态机
-│   ├── mcp_client.py               # 零依赖 stdio JSON-RPC 2.0 MCP Client
+│   ├── mcp_client.py               # stdio JSON-RPC 2.0 MCP Client
 │   └── eval.py                     # A/B 对比评测与四层评分器
 ├── desktop/                        # Electron + React + TS 桌面工作台
 │   ├── package.json
@@ -108,7 +108,7 @@ D:\Strongback\
 - 按阶段权限隔离（Stage ACL）：Diagnosis 只读、Coding 读写、Review 只读 + `git_diff`、Validation 只读 + `run_tests`。
 - **交互审批挂起**：桌面端模式下，写文件或执行 `run_tests` 触发 `approval/requested` 事件并挂起当前执行线程，待桌面端调用 `POST /api/runs/{id}/approve` 写入 `approval/resolved` 后继续或拒绝。
 
-### 模块 5：零依赖 `stdio` MCP Client（`mcp_client.py`）
+### 模块 5：`stdio` MCP Client（`mcp_client.py`）
 - 基于标准库 `subprocess.Popen` + JSON-RPC 2.0 实现 `initialize` → `tools/list` → `tools/call`。
 - 外部 MCP 工具统一纳入 `ToolBox` 调度，自动继承 Stage ACL 只读/写分级、事件日志落盘（离线 `replay` 无需重启 MCP Server）与 Context Budget 截断。
 
@@ -130,7 +130,7 @@ D:\Strongback\
 | **Week 1** | Phase 1：Python 内核底座 | `store.py`、`model.py`、`harness.py`、`server.py` 最小 HTTP+SSE；CLI 与断点恢复单测全绿 |
 | **Week 2** | Phase 2：Skills + FTS5 + 桌面壳骨架 | `skills.py`、`knowledge.py`（PC 通用素材）；`desktop/` 初始化并打通 Sidecar 握手与 SSE 事件流 |
 | **Week 3** | Phase 3：四阶段闭环 + 沙箱 + 中栏交互 | `pipelines.py`、`tools.py`（Stage ACL + 审批挂起）；桌面端实现四阶段进度条、Diff 与审批条 |
-| **Week 4** | Phase 4：MCP 接入 + 右栏 Trace 回放 | `mcp_client.py`（零依赖 `stdio`）；桌面端补齐左栏开关与右栏离线 Replay 面板 |
+| **Week 4** | Phase 4：MCP 接入 + 右栏 Trace 回放 | `mcp_client.py`（标准库 `stdio`）；桌面端补齐左栏开关与右栏离线 Replay 面板 |
 | **Week 5–6** | Phase 5：分层评测 + CI 门禁 + 桌面打包 | `eval.py`、`reports/report.md`、GitHub Actions 门禁、Windows `.exe` 打包与演示录屏 |
 
 > **优先级底线**：若时间紧张，可延后 `.exe` 安装包分发与复杂美化，但 **Python 内核全模块、Electron 三栏核心交互、离线评测与 CI 门禁** 不可裁剪。

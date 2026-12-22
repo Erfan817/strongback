@@ -1,4 +1,4 @@
-"""Strongback 核心执行器（AgentHarness）：单阶段 Loop、自愈、Context Budget、恢复与回放。"""
+"""Strongback 核心执行器（AgentHarness）：基于 LangGraph StateGraph 的单阶段闭环、自愈、Context Budget、恢复与回放。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
+
+from langgraph.graph import END, START, StateGraph
 
 from strongback.model import ModelError, ModelProtocol, ModelReply, ToolCallRequest
 from strongback.store import Event, EventStore, EventStoreError, RunState
@@ -88,8 +90,23 @@ class HarnessConfig:
     truncate_keep_chars: int = DEFAULT_TRUNCATE_KEEP_CHARS
 
 
+class _StageState(TypedDict, total=False):
+    """单阶段闭环在 LangGraph 节点间流转的状态。"""
+
+    messages: list[dict[str, Any]]
+    step: int
+    heal_attempts: int
+    last_text: str
+    reply: ModelReply | None
+    contract: dict[str, Any] | None
+    passed: bool
+    error: str | None
+    # None 表示尚未完成；"pass" / "invalid_json" / "contract" / "model_error" / "max_steps"
+    outcome: str | None
+
+
 class AgentHarness:
-    """基于 EventStore 的单阶段循环执行器，支持工具自愈、Context Budget、断点续跑与回放。"""
+    """基于 LangGraph StateGraph 的单阶段执行器，支持工具自愈、Context Budget、断点续跑与回放。"""
 
     def __init__(
         self,
@@ -98,11 +115,14 @@ class AgentHarness:
         *,
         tool_executor: ToolExecutor | None = None,
         config: HarnessConfig | None = None,
+        store_factory: Callable[[str], EventStore] | None = None,
     ) -> None:
         self.runs_root = Path(runs_root)
         self.model = model
         self.tool_executor = tool_executor or self._default_tool_executor
         self.config = config or HarnessConfig()
+        # 允许注入复用型 EventStore（如 Sidecar 缓存实例），避免多写入者 seq 冲突
+        self.store_factory = store_factory
 
     @staticmethod
     def _default_tool_executor(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -114,6 +134,8 @@ class AgentHarness:
         }
 
     def _store_for(self, run_id: str) -> EventStore:
+        if self.store_factory is not None:
+            return self.store_factory(run_id)
         return EventStore(self.runs_root / run_id, run_id=run_id)
 
     def _build_stage_messages(
@@ -136,6 +158,236 @@ class AgentHarness:
         messages.append({"role": "user", "content": "\n\n".join(user_parts)})
         return messages
 
+    # ------------------------------------------------------------------
+    # LangGraph 节点实现
+    # ------------------------------------------------------------------
+
+    def _node_model(
+        self,
+        state: _StageState,
+        *,
+        store: EventStore,
+        stage: str,
+        tools: Sequence[dict[str, Any]] | None,
+    ) -> _StageState:
+        """调用模型一次并记录 model/reply 事件；模型异常转为可结构化结局。"""
+        step = state.get("step", 0) + 1
+        messages = list(state["messages"])
+        try:
+            reply: ModelReply = self.model.complete(messages, tools=tools)
+        except ModelError as exc:
+            return {
+                "step": step,
+                "error": f"模型调用失败: {exc}",
+                "outcome": "model_error",
+            }
+
+        store.append(
+            "model/reply",
+            stage=stage,
+            payload={
+                "text": reply.text,
+                "tool_calls": [tc.to_dict() for tc in reply.tool_calls],
+                "tokens": reply.total_tokens,
+            },
+        )
+        return {
+            "step": step,
+            "last_text": reply.text,
+            "reply": reply,
+        }
+
+    def _node_tools(
+        self,
+        state: _StageState,
+        *,
+        store: EventStore,
+        stage: str,
+    ) -> _StageState:
+        """执行本轮全部工具调用，截断 Observation 后回喂模型。"""
+        reply = state["reply"]
+        assert reply is not None
+        messages = list(state["messages"])
+        messages.append(
+            {
+                "role": "assistant",
+                "content": reply.text,
+                "tool_calls": [tc.to_dict() for tc in reply.tool_calls],
+            }
+        )
+        for tc in reply.tool_calls:
+            result = self._execute_tool_safely(store, stage, tc)
+            serialized = json.dumps(result, ensure_ascii=False)
+            bounded = truncate_tool_output(
+                serialized,
+                limit=self.config.tool_output_limit,
+                keep_chars=self.config.truncate_keep_chars,
+            )
+            messages.append(
+                {
+                    "role": "tool",
+                    "name": tc.name,
+                    "tool_call_id": tc.call_id or tc.name,
+                    "content": bounded,
+                }
+            )
+        return {"messages": messages, "reply": None}
+
+    def _node_validate(
+        self,
+        state: _StageState,
+        *,
+        store: EventStore,
+        stage: str,
+        contract_validator: ContractValidator | None,
+    ) -> _StageState:
+        """解析结构化契约并执行自愈重试；通过则判定阶段成功。"""
+        reply = state["reply"]
+        assert reply is not None
+        step = state.get("step", 0)
+        heal_attempts = state.get("heal_attempts", 0)
+        messages = list(state["messages"])
+        text = reply.text
+        contract = extract_json_object(text)
+
+        def _heal(feedback: str) -> _StageState:
+            messages.append({"role": "assistant", "content": text})
+            messages.append({"role": "user", "content": feedback})
+            return {
+                "messages": messages,
+                "heal_attempts": heal_attempts + 1,
+                "reply": None,
+            }
+
+        if contract is None:
+            if heal_attempts < self.config.max_self_heal_retries:
+                return _heal("输出不是合法 JSON 对象。请仅输出一个合法 JSON 对象，不要包含多余解释文字。")
+            return {
+                "error": "模型连续输出非法 JSON，自愈重试耗尽",
+                "outcome": "invalid_json",
+                "step": step,
+            }
+
+        if contract_validator is not None:
+            ok, reason = contract_validator(contract)
+            if not ok:
+                if heal_attempts < self.config.max_self_heal_retries:
+                    return _heal(f"结构化契约校验未通过：{reason}。请修正后重新输出 JSON。")
+                store.append(
+                    "stage/end",
+                    stage=stage,
+                    payload={"status": "FAIL", "error": f"契约校验失败: {reason}", "contract": contract},
+                )
+                return {
+                    "contract": contract,
+                    "error": f"契约校验失败: {reason}",
+                    "outcome": "contract",
+                    "step": step,
+                }
+
+        store.append("stage/end", stage=stage, payload={"status": "PASS", "contract": contract})
+        return {
+            "contract": contract,
+            "passed": True,
+            "outcome": "pass",
+            "step": step,
+        }
+
+    def _node_finish_failure(
+        self,
+        state: _StageState,
+        *,
+        store: EventStore,
+        stage: str,
+    ) -> _StageState:
+        """未通过时的收尾：写入失败事件并返回最终错误。"""
+        outcome = state.get("outcome")
+        if outcome == "contract":
+            # 契约失败已在 validate 节点写入 stage/end
+            return state
+        if outcome == "model_error":
+            err_msg = state.get("error") or "模型调用失败"
+            store.append("stage/end", stage=stage, payload={"status": "FAIL", "error": err_msg})
+            store.append("run/error", stage=stage, payload={"error": err_msg})
+            return state
+        if outcome == "invalid_json":
+            err_msg = state.get("error") or "模型连续输出非法 JSON，自愈重试耗尽"
+            store.append("stage/end", stage=stage, payload={"status": "FAIL", "error": err_msg})
+            return state
+        err_msg = f"阶段 {stage} 达到最大步数上限 ({self.config.max_steps_per_stage})"
+        store.append("stage/end", stage=stage, payload={"status": "FAIL", "error": err_msg})
+        return {"error": err_msg, "outcome": "max_steps"}
+
+    # ------------------------------------------------------------------
+    # 图构造与路由
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _route_after_model(state: _StageState) -> str:
+        if state.get("outcome"):
+            return "finish_failure"
+        reply = state.get("reply")
+        if reply is not None and reply.tool_calls:
+            return "tools"
+        return "validate"
+
+    def _route_after_tools(self, state: _StageState) -> str:
+        if state.get("step", 0) >= self.config.max_steps_per_stage:
+            return "finish_failure"
+        return "model"
+
+    def _route_after_validate(self, state: _StageState) -> str:
+        if state.get("outcome"):
+            return "finish_failure" if not state.get("passed") else END
+        if state.get("step", 0) >= self.config.max_steps_per_stage:
+            return "finish_failure"
+        return "model"
+
+    def _build_stage_graph(
+        self,
+        *,
+        store: EventStore,
+        stage: str,
+        tools: Sequence[dict[str, Any]] | None,
+        contract_validator: ContractValidator | None,
+    ) -> Any:
+        """为单次阶段执行编译 LangGraph StateGraph。"""
+        graph: StateGraph[_StageState] = StateGraph(_StageState)
+        graph.add_node(
+            "model",
+            lambda s: self._node_model(s, store=store, stage=stage, tools=tools),
+        )
+        graph.add_node("tools", lambda s: self._node_tools(s, store=store, stage=stage))
+        graph.add_node(
+            "validate",
+            lambda s: self._node_validate(
+                s, store=store, stage=stage, contract_validator=contract_validator
+            ),
+        )
+        graph.add_node(
+            "finish_failure",
+            lambda s: self._node_finish_failure(s, store=store, stage=stage),
+        )
+
+        graph.add_edge(START, "model")
+        graph.add_conditional_edges(
+            "model",
+            self._route_after_model,
+            {"tools": "tools", "validate": "validate", "finish_failure": "finish_failure"},
+        )
+        graph.add_conditional_edges(
+            "tools",
+            self._route_after_tools,
+            {"model": "model", "finish_failure": "finish_failure"},
+        )
+        graph.add_conditional_edges(
+            "validate",
+            self._route_after_validate,
+            {"model": "model", "finish_failure": "finish_failure", END: END},
+        )
+        graph.add_edge("finish_failure", END)
+        return graph.compile()
+
     def run_stage(
         self,
         run_id: str,
@@ -147,7 +399,7 @@ class AgentHarness:
         tools: Sequence[dict[str, Any]] | None = None,
         contract_validator: ContractValidator | None = None,
     ) -> StageResult:
-        """执行单个阶段闭环，并将关键事件写入 events.jsonl。"""
+        """执行单个阶段闭环（LangGraph StateGraph），并将关键事件写入 events.jsonl。"""
         store = self._store_for(run_id)
         state = store.rebuild_state()
         if state.status == "PENDING" and state.last_seq == 0:
@@ -166,137 +418,36 @@ class AgentHarness:
             system_prompt=system_prompt,
         )
 
-        heal_attempts = 0
-        last_text = ""
+        compiled = self._build_stage_graph(
+            store=store,
+            stage=stage,
+            tools=tools,
+            contract_validator=contract_validator,
+        )
+        initial: _StageState = {
+            "messages": messages,
+            "step": 0,
+            "heal_attempts": 0,
+            "last_text": "",
+            "reply": None,
+            "contract": None,
+            "passed": False,
+            "error": None,
+            "outcome": None,
+        }
+        # 每次模型调用最多经历 model -> (tools -> model | validate -> model) 两条边
+        recursion_limit = max(10, self.config.max_steps_per_stage * 4 + 8)
+        final_state: _StageState = compiled.invoke(
+            initial, {"recursion_limit": recursion_limit}
+        )
 
-        for step in range(1, self.config.max_steps_per_stage + 1):
-            try:
-                reply: ModelReply = self.model.complete(messages, tools=tools)
-            except ModelError as exc:
-                err_msg = f"模型调用失败: {exc}"
-                store.append("stage/end", stage=stage, payload={"status": "FAIL", "error": err_msg})
-                store.append("run/error", stage=stage, payload={"error": err_msg})
-                return StageResult(
-                    stage=stage,
-                    passed=False,
-                    output_text=last_text,
-                    error=err_msg,
-                    steps_used=step,
-                )
-
-            last_text = reply.text
-            store.append(
-                "model/reply",
-                stage=stage,
-                payload={
-                    "text": reply.text,
-                    "tool_calls": [tc.to_dict() for tc in reply.tool_calls],
-                    "tokens": reply.total_tokens,
-                },
-            )
-
-            # 1. 若有工具调用，逐个执行并将截断后的 Observation 回喂模型
-            if reply.tool_calls:
-                assistant_msg: dict[str, Any] = {
-                    "role": "assistant",
-                    "content": reply.text,
-                    "tool_calls": [tc.to_dict() for tc in reply.tool_calls],
-                }
-                messages.append(assistant_msg)
-
-                for tc in reply.tool_calls:
-                    result = self._execute_tool_safely(store, stage, tc)
-                    serialized = json.dumps(result, ensure_ascii=False)
-                    bounded = truncate_tool_output(
-                        serialized,
-                        limit=self.config.tool_output_limit,
-                        keep_chars=self.config.truncate_keep_chars,
-                    )
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "name": tc.name,
-                            "tool_call_id": tc.call_id or tc.name,
-                            "content": bounded,
-                        }
-                    )
-                continue
-
-            # 2. 无工具调用时，解析结构化契约并执行自愈闭环
-            contract = extract_json_object(reply.text)
-            if contract is None:
-                if heal_attempts < self.config.max_self_heal_retries:
-                    heal_attempts += 1
-                    messages.append({"role": "assistant", "content": reply.text})
-                    messages.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                "输出不是合法 JSON 对象。请仅输出一个合法 JSON 对象，"
-                                "不要包含多余解释文字。"
-                            ),
-                        }
-                    )
-                    continue
-                err_msg = "模型连续输出非法 JSON，自愈重试耗尽"
-                store.append("stage/end", stage=stage, payload={"status": "FAIL", "error": err_msg})
-                return StageResult(
-                    stage=stage,
-                    passed=False,
-                    output_text=reply.text,
-                    error=err_msg,
-                    steps_used=step,
-                )
-
-            if contract_validator is not None:
-                ok, reason = contract_validator(contract)
-                if not ok:
-                    if heal_attempts < self.config.max_self_heal_retries:
-                        heal_attempts += 1
-                        messages.append({"role": "assistant", "content": reply.text})
-                        messages.append(
-                            {
-                                "role": "user",
-                                "content": f"结构化契约校验未通过：{reason}。请修正后重新输出 JSON。",
-                            }
-                        )
-                        continue
-                    err_msg = f"契约校验失败: {reason}"
-                    store.append(
-                        "stage/end",
-                        stage=stage,
-                        payload={"status": "FAIL", "error": err_msg, "contract": contract},
-                    )
-                    return StageResult(
-                        stage=stage,
-                        passed=False,
-                        output_text=reply.text,
-                        contract=contract,
-                        error=err_msg,
-                        steps_used=step,
-                    )
-
-            store.append(
-                "stage/end",
-                stage=stage,
-                payload={"status": "PASS", "contract": contract},
-            )
-            return StageResult(
-                stage=stage,
-                passed=True,
-                output_text=reply.text,
-                contract=contract,
-                steps_used=step,
-            )
-
-        err_msg = f"阶段 {stage} 达到最大步数上限 ({self.config.max_steps_per_stage})"
-        store.append("stage/end", stage=stage, payload={"status": "FAIL", "error": err_msg})
         return StageResult(
             stage=stage,
-            passed=False,
-            output_text=last_text,
-            error=err_msg,
-            steps_used=self.config.max_steps_per_stage,
+            passed=bool(final_state.get("passed")),
+            output_text=final_state.get("last_text", ""),
+            contract=final_state.get("contract") or {},
+            error=final_state.get("error"),
+            steps_used=int(final_state.get("step", 0)),
         )
 
     def _execute_tool_safely(
