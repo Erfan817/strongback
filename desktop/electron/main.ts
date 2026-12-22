@@ -17,7 +17,24 @@ let mainWindow: BrowserWindow | null = null;
 let sidecar: SidecarManager | null = null;
 let isQuitting = false;
 
+/** 打包态首次启动时把内置演示工作区复制到用户数据目录，避免写入安装目录失败。 */
+function ensurePackagedDemoWorkspace(): string {
+  const target = path.join(app.getPath('userData'), 'demo_py_workspace');
+  if (!fs.existsSync(target)) {
+    const source = path.join(process.resourcesPath, 'sidecar', 'examples', 'demo_py_workspace');
+    if (fs.existsSync(source)) {
+      fs.cpSync(source, target, { recursive: true });
+    } else {
+      fs.mkdirSync(target, { recursive: true });
+    }
+  }
+  return target;
+}
+
 function defaultWorkspacePath(): string {
+  if (app.isPackaged) {
+    return ensurePackagedDemoWorkspace();
+  }
   const repoRoot = resolveRepoRoot();
   const demo = path.join(repoRoot, 'examples', 'demo_py_workspace');
   return fs.existsSync(demo) ? demo : repoRoot;

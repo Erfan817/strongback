@@ -5,6 +5,7 @@
  * 退出时先 `POST /api/shutdown`，超时 2000ms 强杀进程树。
  */
 
+import { app } from 'electron';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -51,6 +52,66 @@ function resolvePythonExecutable(repoRoot: string): string {
   return process.platform === 'win32' ? 'python' : 'python3';
 }
 
+interface SidecarLaunchConfig {
+  /** 仅开发态使用：仓库根目录；打包态为 resources/sidecar。 */
+  repoRoot: string;
+  runsDir: string;
+  skillsDir: string | null;
+  knowledgeDir: string | null;
+  knowledgeDb: string | null;
+  pythonExecutable: string;
+  /** 非空表示直接执行 PyInstaller 打包的 Sidecar 可执行文件。 */
+  sidecarExecutable: string | null;
+  mcpConfigPath: string;
+  pythonPath: string | null;
+  cwd: string;
+}
+
+/** 解析启动配置：开发态走仓库内 python -m strongback，打包态优先使用内置 Sidecar exe。 */
+function resolveLaunchConfig(repoRootOverride?: string): SidecarLaunchConfig {
+  if (app.isPackaged) {
+    const resourcesRoot = path.join(process.resourcesPath, 'sidecar');
+    const userData = app.getPath('userData');
+    fs.mkdirSync(userData, { recursive: true });
+    const exeName = process.platform === 'win32' ? 'strongback-sidecar.exe' : 'strongback-sidecar';
+    const bundledExe = path.join(resourcesRoot, exeName);
+    const useBundledExe = !process.env.STRONGBACK_PYTHON && fs.existsSync(bundledExe);
+    return {
+      repoRoot: resourcesRoot,
+      runsDir: path.join(userData, 'runs'),
+      skillsDir: path.join(resourcesRoot, 'skills'),
+      knowledgeDir: path.join(resourcesRoot, 'knowledge'),
+      knowledgeDb: path.join(userData, 'knowledge.db'),
+      pythonExecutable: process.env.STRONGBACK_PYTHON
+        ? process.env.STRONGBACK_PYTHON
+        : useBundledExe
+          ? bundledExe
+          : process.platform === 'win32'
+            ? 'python'
+            : 'python3',
+      sidecarExecutable: useBundledExe ? bundledExe : null,
+      mcpConfigPath:
+        process.env.STRONGBACK_MCP_CONFIG || path.join(userData, 'mcp_servers.json'),
+      pythonPath: useBundledExe ? null : path.join(resourcesRoot, 'src'),
+      cwd: userData,
+    };
+  }
+
+  const repoRoot = repoRootOverride ?? resolveRepoRoot();
+  return {
+    repoRoot,
+    runsDir: path.join(repoRoot, 'runs'),
+    skillsDir: null,
+    knowledgeDir: null,
+    knowledgeDb: null,
+    pythonExecutable: resolvePythonExecutable(repoRoot),
+    sidecarExecutable: null,
+    mcpConfigPath: process.env.STRONGBACK_MCP_CONFIG || path.join(repoRoot, 'mcp_servers.json'),
+    pythonPath: path.join(repoRoot, 'src'),
+    cwd: repoRoot,
+  };
+}
+
 function killProcessTree(pid: number): void {
   if (process.platform === 'win32') {
     spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
@@ -70,13 +131,13 @@ export class SidecarManager extends EventEmitter {
   private proc: ChildProcess | null = null;
   private stopping = false;
   private readonly token: string;
-  private readonly repoRoot: string;
+  private readonly launch: SidecarLaunchConfig;
   private _status: SidecarStatus = { state: 'stopped', port: null, pid: null, error: null };
   private stderrTail: string[] = [];
 
-  constructor(repoRoot: string = resolveRepoRoot()) {
+  constructor(repoRoot?: string) {
     super();
-    this.repoRoot = repoRoot;
+    this.launch = resolveLaunchConfig(repoRoot);
     this.token = randomBytes(32).toString('hex');
   }
 
@@ -110,11 +171,11 @@ export class SidecarManager extends EventEmitter {
     this.stderrTail = [];
     this.setStatus({ state: 'starting', port: null, pid: null, error: null });
 
-    const python = resolvePythonExecutable(this.repoRoot);
-    const mcpConfig = process.env.STRONGBACK_MCP_CONFIG || path.join(this.repoRoot, 'mcp_servers.json');
+    const launch = this.launch;
+    const python = launch.pythonExecutable;
+    const mcpConfig = launch.mcpConfigPath;
     const args = [
-      '-m',
-      'strongback',
+      ...(launch.sidecarExecutable ? [] : ['-m', 'strongback']),
       'serve',
       '--host',
       '127.0.0.1',
@@ -123,21 +184,28 @@ export class SidecarManager extends EventEmitter {
       '--parent-pid',
       String(process.pid),
       '--runs-dir',
-      path.join(this.repoRoot, 'runs'),
+      launch.runsDir,
       ...(fs.existsSync(mcpConfig) ? ['--mcp-config', mcpConfig] : []),
+      ...(launch.skillsDir ? ['--skills-dir', launch.skillsDir] : []),
+      ...(launch.knowledgeDir ? ['--knowledge-dir', launch.knowledgeDir] : []),
+      ...(launch.knowledgeDb ? ['--knowledge-db', launch.knowledgeDb] : []),
       // 可选：设置 STRONGBACK_AUTO_RUN=1 后新建任务由后台自动执行四阶段流水线
       ...(process.env.STRONGBACK_AUTO_RUN === '1' ? ['--auto-run'] : []),
     ];
 
+    const childEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      PYTHONUTF8: '1',
+      STRONGBACK_TOKEN: this.token,
+    };
+    if (launch.pythonPath) {
+      childEnv.PYTHONPATH = launch.pythonPath;
+    }
+
     const child = spawn(python, args, {
-      cwd: this.repoRoot,
+      cwd: launch.cwd,
       windowsHide: true,
-      env: {
-        ...process.env,
-        PYTHONPATH: path.join(this.repoRoot, 'src'),
-        PYTHONUTF8: '1',
-        STRONGBACK_TOKEN: this.token,
-      },
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     this.proc = child;

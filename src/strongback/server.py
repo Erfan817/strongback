@@ -812,6 +812,9 @@ def run_sidecar_service(
     parent_poll_interval: float = 0.5,
     auto_run: bool = False,
     mcp_servers_path: Path | str | None = None,
+    skills_root: Path | str | None = None,
+    knowledge_dir: Path | str | None = None,
+    knowledge_db: Path | str | None = None,
 ) -> int:
     """启动 Sidecar 服务并按契约向 stdout 打印单行 STRONGBACK_READY。
 
@@ -831,6 +834,9 @@ def run_sidecar_service(
         runs_root=runs_root,
         parent_pid=parent_pid,
         parent_poll_interval=parent_poll_interval,
+        skills_root=skills_root,
+        knowledge_dir=knowledge_dir,
+        knowledge_db=knowledge_db,
         mcp_servers_path=mcp_servers_path,
     )
     if auto_run or os.environ.get("STRONGBACK_SCRIPT"):

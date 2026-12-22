@@ -28,9 +28,18 @@ npm run typecheck        # 渲染进程 + 主进程双 tsconfig 检查
 npm run build            # 编译 Electron 主进程并构建渲染进程
 npm run dev              # 启动 Vite 开发服务器与 Electron
 npm start                # 使用 dist/ 与 dist-electron/ 生产产物启动
+npm run build:sidecar    # PyInstaller 构建 Sidecar 单文件 exe（需先 pip install pyinstaller）
+npm run pack:win         # 生成 release/win-unpacked（免安装目录）
+npm run dist:win         # 生成 Windows NSIS 安装包 release/Strongback-0.1.0-Setup.exe
 ```
 
-Sidecar 默认使用仓库根 `python`（若存在 `.venv` 则优先使用），可通过环境变量覆盖：
+打包态运行时布局：
+
+- `resources/sidecar/strongback-sidecar.exe`：内置 Python Sidecar（PyInstaller `--onefile`），随安装包分发；
+- `resources/sidecar/skills|knowledge|examples`：Skills、知识库与演示工作区只读资源；
+- `%APPDATA%\strongback-desktop\`：用户数据目录，存放 `runs/`、`knowledge.db` 与首次启动复制出的 `demo_py_workspace/`。
+
+Sidecar 开发态默认使用仓库根 `python`（若存在 `.venv` 则优先使用），可通过环境变量覆盖：
 
 - `STRONGBACK_PYTHON`：Python 解释器绝对路径
 - `STRONGBACK_REPO_ROOT`：仓库根目录（打包后回退场景使用）

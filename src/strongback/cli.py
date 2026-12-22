@@ -70,6 +70,21 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="MCP Server 配置文件路径（mcp_servers.json）",
     )
+    serve_parser.add_argument(
+        "--skills-dir",
+        default=None,
+        help="Skills 根目录（默认自动定位）",
+    )
+    serve_parser.add_argument(
+        "--knowledge-dir",
+        default=None,
+        help="知识库目录（默认自动定位）",
+    )
+    serve_parser.add_argument(
+        "--knowledge-db",
+        default=None,
+        help="知识库 SQLite 索引路径（默认位于知识库目录下）",
+    )
 
     # trace: 查看事件时间线
     trace_parser = subparsers.add_parser(
@@ -531,6 +546,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             runs_root=args.runs_dir,
             auto_run=args.auto_run,
             mcp_servers_path=args.mcp_config,
+            skills_root=args.skills_dir,
+            knowledge_dir=args.knowledge_dir,
+            knowledge_db=args.knowledge_db,
         )
     if args.command == "trace":
         return _handle_trace(

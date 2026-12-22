@@ -1,0 +1,39 @@
+appId: com.strongback.desktop
+productName: Strongback
+copyright: Copyright © 2026 Strongback
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+
+extraResources:
+  - from: build/sidecar/strongback-sidecar.exe
+    to: sidecar/strongback-sidecar.exe
+  - from: ../skills
+    to: sidecar/skills
+  - from: ../knowledge
+    to: sidecar/knowledge
+  - from: ../examples/demo_py_workspace
+    to: sidecar/examples/demo_py_workspace
+
+asar: true
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: Strongback-${version}-Setup.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Strongback
