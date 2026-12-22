@@ -9,7 +9,7 @@
 **Strongback** 是一个面向 PC 研发排障（默认场景：**Python / Git / `pytest`**）的**桌面端 Agent Harness 工作台**，采用双进程解耦架构：
 
 - **桌面外壳（`desktop/`）**：Electron + React + TypeScript + Vite（三栏工作台：任务与能力开关、四阶段闭环与人工审批、实时 Trace 与离线 Replay）。
-- **核心运行时（`src/strongback/`）**：Python 3.11+ **零第三方运行时依赖** Sidecar，通过本地 `127.0.0.1` HTTP REST + SSE 驱动，同时保留 CLI 供 `pytest` 与 CI 离线门禁调用。
+- **核心运行时（`src/strongback/`）**：Python 3.11+ Sidecar，编排层采用 **LangGraph**（`StateGraph`），存储、REST/SSE、MCP 与沙箱仍基于标准库实现；通过本地 `127.0.0.1` HTTP REST + SSE 驱动，同时保留 CLI 供 `pytest` 与 CI 离线门禁调用。
 
 ---
 
@@ -17,9 +17,9 @@
 
 任何 Agent **严禁**以“更方便”或“最佳实践”为由违反以下约束（如需变更，必须先征得人类维护者书面同意）：
 
-1. **Python 内核零第三方运行时依赖**：`src/strongback/` 仅允许使用 Python 3.11+ 标准库及内置 `sqlite3`（FTS5）。**严禁**引入 `langchain`、`langgraph`、`openai`、`httpx`、`fastapi`、`pydantic`、`typer`、`pyyaml` 等第三方包。开发测试仅允许使用 `pytest`。
+1. **依赖策略：优先成熟库，显式声明，不重复造轮子**：`src/strongback/` 允许使用成熟、活跃维护的第三方运行时库（当前已引入 `langgraph`，自动携带其必需依赖 `langchain-core`）；凡新增第三方运行时依赖，必须在 `pyproject.toml` 显式声明并在本文件登记。无需为了“保持零依赖”而手写已有成熟方案的能力（例如图执行、checkpoint、中断恢复）。仍需保留的底线：不引入完整 LangChain 编排/集成层（需要具体能力时按需引入对应子包），不在测试中依赖真实大模型 API Key 或外网访问，路径沙箱与 Electron 安全隔离不得放松。
 2. **业务场景固定为 PC 通用研发（Python / Git / `pytest`）**：严禁将默认 Skills、知识库或示例工作区改回 Android / Kotlin / Gradle。
-3. **纯事件溯源（Event Sourcing）**：`runs/<run_id>/events.jsonl` 是运行态的**唯一真相源**。严禁在内存或独立 SQLite 状态表中保存可恢复状态；所有 `resume` 与 `replay` 必须从 `events.jsonl` 确定性重建。
+3. **纯事件溯源（Event Sourcing）**：`runs/<run_id>/events.jsonl` 是运行态的**唯一真相源**。LangGraph `StateGraph` 只作为执行引擎，不启用持久化 checkpointer；节点内所有状态变更必须经 `EventStore.append()` 写入 `events.jsonl`（如确需引入 checkpoint，必须通过自定义 `BaseCheckpointSaver` 桥接到 `EventStore`，严禁把 LangGraph 内部 checkpoint 序列化格式当作可恢复状态来源）。所有 `resume` 与 `replay` 必须从 `events.jsonl` 确定性重建。
 4. **Skills 必须两段式加载**：初始 System Prompt 仅注入所有 Skill 的 `name + description` 目录（Catalog），严禁把多个 `SKILL.md` 正文全量塞入 System Prompt；仅进入对应阶段时按需注入匹配 Skill 正文。
 5. **Electron 安全隔离**：渲染进程必须保持 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`。严禁在 React 代码中直接操作文件系统或 `child_process`；仅允许通过 `desktop/electron/preload.ts` 的 `contextBridge` 暴露最小接口。
 6. **默认离线确定性**：单元测试与 CI 必须 100% 离线可复现（使用 `ScriptedModel` 与本地 Mock MCP Server），严禁让测试依赖真实大模型 API Key 或外网访问。
@@ -42,7 +42,7 @@ D:\Strongback\
 │   ├── 03-UI-UX设计.md              # Electron 三栏布局、审批条、CLI 规范
 │   ├── 04-开发文档.md               # 模块接口、事件 Schema、Electron 边界
 │   └── 05-测试文档.md               # L1–L4 测试矩阵与四层评测门禁
-├── src/strongback/                 # Python 零依赖 Harness 内核
+├── src/strongback/                 # Python Harness 内核（LangGraph 编排 + 标准库基础设施）
 ├── desktop/                        # Electron + React + TS 桌面工程（Phase 2 初始化）
 ├── skills/                         # PC 排障 Skills（env-build-doctor / traceback-diagnose / code-review）
 ├── knowledge/                      # 带 source URL 的 Python / Git / pytest 知识文档
@@ -170,11 +170,24 @@ python -m strongback --version
    - **接口变更**：是否有新增/调整契约（无则写“无”）
    - **下一步建议**：下一个按依赖顺序最适合认领的模块
 
+### 7.4 DeepSeek Harness (DSH) 任务派发与 MCP 协同协议
+- **MCP 直接派发能力**：当前协同环境中已接入 `dsh-baton` MCP 服务（包含 `dsh_call`、`dsh_send`、`dsh_wait`、`dsh_read_session` 等工具）。主 Agent 可直接通过 MCP 给 DeepSeek Harness (DSH) 创建会话并派发独立任务。
+- **推荐派发场景（解耦杂务）**：
+  1. `examples/demo_py_workspace/` 真实排障用例与测试夹具的搭建。
+  2. `knowledge/*.md` 知识库素材整理与外部 `source` 溯源标注。
+  3. `skills/*/SKILL.md` 的草稿起草与格式标准化。
+  4. 边界用例、压力测试与文档契约双向校验。
+- **派发与验收规范**：
+  - 派发时必须明确：目标文件绝对/相对路径、架构铁律（可引入成熟库但须显式声明依赖）、交接契约格式以及验证命令（`pytest`）。
+  - DSH 执行完毕后，主 Agent 负责拉取会话产出并在主分支运行基线验证（`pytest` 全绿），确认符合契约后再记录进状态表。
+
 ---
 
 ## 8. 模块推进状态表（实时维护）
 
 > Agent 每次完成一个里程碑提交前，请同步勾选本表。
+>
+> **2026-12-22 架构决策**：`src/strongback/harness.py` 与 `pipelines.py` 已迁移到 **LangGraph `StateGraph`**（`langgraph` + 必需依赖 `langchain-core`，依赖已在 `pyproject.toml` 声明）；`events.jsonl` 仍为唯一真相源（StateGraph 仅作执行引擎，状态每步仍写事件日志重建）。依赖策略已放宽为“优先成熟库、显式声明、不重复造轮子”。
 
 - **Phase 0：仓库骨架与文档基线**
   - [x] `pyproject.toml`、`README.md`、`.gitignore`、`LICENSE`、`.github/workflows/ci.yml`
@@ -182,21 +195,23 @@ python -m strongback --version
   - [x] `AGENTS.md` 与 `CLAUDE.md` 多 Agent 协同规范
 - **Phase 1（Week 1）：Python 内核底座与最小 Sidecar**
   - [x] `src/strongback/store.py` + `tests/test_store.py`
-  - [ ] `src/strongback/model.py` + `tests/test_model.py`（`ModelProtocol` / `ScriptedModel` / `OpenAICompatModel`）
-  - [ ] `src/strongback/harness.py` + `tests/test_harness.py`（Loop / Tool 自愈 / Context Budget / `resume` / `replay`）
-  - [ ] `src/strongback/server.py` + `cli.py` + `tests/test_server.py`（HTTP+SSE / `STRONGBACK_READY` / Bearer 鉴权 / 父进程回收）
+  - [x] `src/strongback/model.py` + `tests/test_model.py`（`ModelProtocol` / `ScriptedModel` / `OpenAICompatModel`）
+  - [x] `src/strongback/harness.py` + `tests/test_harness.py`（Loop / Tool 自愈 / Context Budget / `resume` / `replay`）
+  - [x] `src/strongback/server.py` + `cli.py` + `tests/test_server.py`（HTTP+SSE / `STRONGBACK_READY` / Bearer 鉴权 / 父进程回收）
 - **Phase 2（Week 2）：两段式 Skills、FTS5 知识库与 Electron 骨架**
-  - [ ] `src/strongback/skills.py` + `skills/*/SKILL.md` + `tests/test_skills.py`
-  - [ ] `src/strongback/knowledge.py` + `knowledge/*.md` + `tests/test_knowledge.py`
-  - [ ] `desktop/` 初始化（`main.ts` / `sidecar.ts` / `preload.ts` / 三栏布局与 SSE 联调）
+  - [x] `src/strongback/skills.py` + `skills/*/SKILL.md` + `tests/test_skills.py`
+  - [x] `src/strongback/knowledge.py` + `knowledge/*.md` + `tests/test_knowledge.py`
+  - [x] `desktop/` 初始化（`main.ts` / `sidecar.ts` / `preload.ts` / 三栏布局与 SSE 联调）
 - **Phase 3（Week 3）：四阶段有界闭环、安全沙箱与中栏交互**
-  - [ ] `src/strongback/tools.py` + `tests/test_tools.py`（7 工具 / 路径沙箱 / Stage ACL / 审批挂起）
-  - [ ] `src/strongback/pipelines.py` + `examples/demo_py_workspace/` + `tests/test_pipelines.py`
-  - [ ] 桌面端中栏（四阶段进度条 / 重试连线 / Diff 卡片 / 审批条）
-- **Phase 4（Week 4）：零依赖 `stdio` MCP 与右栏 Trace 回放**
-  - [ ] `src/strongback/mcp_client.py` + Mock MCP Server + `tests/test_mcp.py`
-  - [ ] 桌面端左栏能力开关 + 右栏离线 `Replay` 面板
+  - [x] `src/strongback/tools.py` + `tests/test_tools.py`（7 工具 / 路径沙箱 / Stage ACL / 审批挂起）
+  - [x] `src/strongback/pipelines.py` + `examples/demo_py_workspace/` + `tests/test_pipelines.py`
+  - [x] 桌面端中栏（四阶段进度条 / 重试连线 / Diff 卡片 / 审批条）
+- **Phase 4（Week 4）：`stdio` MCP 与右栏 Trace 回放**
+  - [x] `src/strongback/mcp_client.py` + Mock MCP Server + `tests/test_mcp.py`
+  - [x] 桌面端左栏能力开关 + 右栏离线 `Replay` 面板
 - **Phase 5（Week 5–6）：分层评测、CI 门禁与打包发布**
-  - [ ] `src/strongback/eval.py` + `reports/report.md` + `tests/test_eval.py`
-  - [ ] `.github/workflows/ci.yml` 升级（Python 测试 + 评测门禁 + Electron 构建检查）
-  - [ ] Windows `.exe` 打包与 `v0.1.0` 发布
+  - [x] `src/strongback/eval.py` + `reports/report.md` + `tests/test_eval.py`
+  - [x] `.github/workflows/ci.yml` 升级（Python 测试 + 评测门禁 + Electron 构建检查）
+  - [x] Windows `.exe` 打包（PyInstaller Sidecar + `electron-builder` NSIS）
+  - [x] 发布 `v0.1.0` GitHub Release（Windows NSIS 安装包）
+  - [ ] 录制 5 分钟演示视频

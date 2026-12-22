@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="t">
+  <title id="t">概念 4：双托臂</title>
+  <rect width="256" height="256" rx="58" fill="#14181D"/>
+
+  <g fill="none" stroke-width="30" stroke-linecap="round">
+    <path d="M 96 78 A 62 62 0 0 0 96 178" stroke="#F4EFE6"/>
+    <path d="M 160 78 A 62 62 0 0 1 160 178" stroke="#F4EFE6"/>
+  </g>
+  <path d="M 128 102 L 154 128 L 128 154 L 102 128 Z" fill="#F2A33A"/></svg>

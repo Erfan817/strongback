@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="t">
+  <title id="t">概念 4：拱桥 + 楔石</title>
+  <rect width="256" height="256" rx="56" fill="#14181D"/>
+
+  <path d="M 48 206 V 146 A 80 80 0 0 1 208 146 V 206 H 168 V 146 A 40 40 0 0 0 88 146 V 206 Z" fill="#F4EFE6"/>
+  <path d="M 108.6 68.4 L 147.4 68.4 L 137.7 107.2 L 118.3 107.2 Z" fill="#F2A33A"/>
+  <g stroke="#14181D" stroke-width="8" fill="none">
+    <path d="M 107.2 62.6 L 119.8 113.0"/><path d="M 148.8 62.6 L 136.2 113.0"/>
+  </g></svg>

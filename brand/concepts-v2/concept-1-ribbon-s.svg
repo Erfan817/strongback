@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="t">
+  <title id="t">概念 1：S 缎带</title>
+  <rect width="256" height="256" rx="56" fill="#14181D"/>
+
+  <path d="M 64 60 H 160 A 34 34 0 0 1 160 128 H 96 A 34 34 0 0 0 96 196 H 190" fill="none" stroke="#F4EFE6" stroke-width="36" stroke-linecap="butt"/>
+  <path d="M 132 196 H 190" fill="none" stroke="#F2A33A" stroke-width="36" stroke-linecap="butt"/></svg>

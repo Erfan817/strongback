@@ -61,7 +61,7 @@
 
 ## 4. 底层 CLI 视图规范（供 `pytest` 与 CI 使用）
 
-保留零依赖 CLI 子命令，输出支持 `--json` 供自动化脚本消费：
+保留 CLI 子命令，输出支持 `--json` 供自动化脚本消费：
 
 ```text
 strongback

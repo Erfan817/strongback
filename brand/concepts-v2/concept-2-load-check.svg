@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="t">
+  <title id="t">概念 2：承重勾</title>
+  <rect width="256" height="256" rx="56" fill="#14181D"/>
+
+  <g fill="#F4EFE6">
+    <path d="M 46.6 139.4 L 86.6 179.4 L 113.4 152.6 L 73.4 112.6 Z"/>
+    <path d="M 114.1 180.1 L 218.1 76.1 L 189.9 47.9 L 85.9 151.9 Z"/>
+  </g>
+  <g fill="#F2A33A">
+    <path d="M 84 156 H 116 V 200 H 84 Z"/>
+    <path d="M 50 200 H 150 V 220 H 50 Z"/>
+  </g></svg>
