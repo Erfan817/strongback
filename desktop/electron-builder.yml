@@ -4,7 +4,7 @@ copyright: Copyright © 2026 Strongback
 
 directories:
   output: release
-  buildResources: build
+  buildResources: resources
 
 files:
   - dist/**/*
@@ -24,6 +24,7 @@ extraResources:
 asar: true
 
 win:
+  icon: resources/icon.ico
   target:
     - target: nsis
       arch:
@@ -37,3 +38,6 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: Strongback
+  installerIcon: resources/icon.ico
+  uninstallerIcon: resources/icon.ico
+  installerHeaderIcon: resources/icon.ico
