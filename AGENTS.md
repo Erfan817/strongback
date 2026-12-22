@@ -210,6 +210,6 @@ python -m strongback --version
   - [x] `src/strongback/mcp_client.py` + Mock MCP Server + `tests/test_mcp.py`
   - [x] 桌面端左栏能力开关 + 右栏离线 `Replay` 面板
 - **Phase 5（Week 5–6）：分层评测、CI 门禁与打包发布**
-  - [ ] `src/strongback/eval.py` + `reports/report.md` + `tests/test_eval.py`
-  - [ ] `.github/workflows/ci.yml` 升级（Python 测试 + 评测门禁 + Electron 构建检查）
+  - [x] `src/strongback/eval.py` + `reports/report.md` + `tests/test_eval.py`
+  - [x] `.github/workflows/ci.yml` 升级（Python 测试 + 评测门禁 + Electron 构建检查）
   - [ ] Windows `.exe` 打包与 `v0.1.0` 发布

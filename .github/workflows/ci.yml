@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  test:
+  python-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,3 +18,40 @@ jobs:
         run: pip install -e . pytest
       - name: Run unit tests
         run: PYTHONPATH=src python -m pytest -v
+
+  eval-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -e . pytest
+      - name: Run layered eval gate
+        run: PYTHONPATH=src python -m strongback eval --report reports/report.md
+      - name: Upload eval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: strongback-eval-report
+          path: reports/report.md
+
+  desktop-check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install desktop dependencies
+        run: npm ci
+      - name: Typecheck Electron and renderer
+        run: npm run typecheck
+      - name: Build Electron and renderer
+        run: npm run build

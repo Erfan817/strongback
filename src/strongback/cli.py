@@ -153,7 +153,36 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_parser.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出")
 
-    subparsers.add_parser("eval", help="eval 子命令（Phase 5 接入）")
+    eval_parser = subparsers.add_parser(
+        "eval",
+        help="运行 baseline / skills_only / full 三组对照评测并生成报告",
+    )
+    eval_parser.add_argument(
+        "--report",
+        default="reports/report.md",
+        help="Markdown 报告输出路径（默认 reports/report.md）",
+    )
+    eval_parser.add_argument(
+        "--work-dir",
+        default=None,
+        help="评测临时工作目录（默认使用系统临时目录并在结束后清理）",
+    )
+    eval_parser.add_argument(
+        "--task-ids",
+        default=None,
+        help="仅运行指定任务 ID（逗号分隔）",
+    )
+    eval_parser.add_argument(
+        "--skills-dir",
+        default=None,
+        help="Skills 根目录（默认自动定位仓库 skills/）",
+    )
+    eval_parser.add_argument(
+        "--knowledge-dir",
+        default=None,
+        help="知识库目录（默认自动定位仓库 knowledge/）",
+    )
+    eval_parser.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出汇总")
 
     return parser
 
@@ -444,6 +473,48 @@ def _handle_run(args: argparse.Namespace) -> int:
     return 0 if result.status == "PASS" else 1
 
 
+def _handle_eval(args: argparse.Namespace) -> int:
+    """运行分层评测、写出 Markdown 报告，并按门禁结论返回退出码。"""
+    from strongback.eval import Evaluator, write_report
+
+    task_ids: list[str] | None = None
+    if args.task_ids:
+        task_ids = [item.strip() for item in args.task_ids.split(",") if item.strip()]
+
+    evaluator = Evaluator(
+        work_root=args.work_dir,
+        skills_dir=args.skills_dir,
+        knowledge_dir=args.knowledge_dir,
+    )
+    try:
+        result = evaluator.run_benchmark(task_ids=task_ids)
+    except (ValueError, OSError) as exc:
+        print(f"[ERROR] 评测执行失败: {exc}", file=sys.stderr)
+        return 1
+
+    report_path = write_report(result, args.report)
+    gate = result["gate"]
+    if args.as_json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        for config_name, item in result["configs"].items():
+            dims = item["dimensions"]
+            print(
+                f"[strongback] eval {config_name}: pass@1={item['pass_at_1']:.2f} "
+                f"avg={item['avg_score']:.2f} "
+                f"contract={dims['contract_compliance']:.2f} "
+                f"process={dims['process_compliance']:.2f} "
+                f"knowledge={dims['knowledge_provenance']:.2f} "
+                f"validation={dims['validation_result']:.2f}"
+            )
+        print(
+            f"[strongback] eval gate: {'PASS' if gate['passed'] else 'FAIL'} "
+            f"(full={gate['full_pass_at_1']:.2f}, baseline={gate['baseline_pass_at_1']:.2f}, "
+            f"delta={gate['delta']:.2f}) report={report_path}"
+        )
+    return 0 if gate["passed"] else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI 主入口函数。"""
     parser = build_parser()
@@ -490,6 +561,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.command == "run":
         return _handle_run(args)
+    if args.command == "eval":
+        return _handle_eval(args)
 
     print(f"[strongback] '{args.command}' is scaffolded and ready for Phase 3+ implementation.")
     return 0
