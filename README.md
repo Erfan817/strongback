@@ -4,8 +4,8 @@
 
 # Strongback
 
-**面向 PC 研发排障的桌面端 Agent Harness 工作台**  
-Electron + React 三栏工作台 · Python / LangGraph Sidecar · 事件溯源 · 两段式 Skills · 本地 FTS5 知识库 · stdio MCP
+**面向研发测试与运行故障的证据驱动智能排障助手**
+Electron + React 三栏工作台 · Python / LangGraph Sidecar · 多数据源调查 · 事件溯源 · 人工审批 · 离线 Replay
 
 [![Release](https://img.shields.io/github/v/release/Erfan817/strongback?style=flat-square)](https://github.com/Erfan817/strongback/releases)
 [![CI](https://github.com/Erfan817/strongback/actions/workflows/ci.yml/badge.svg)](https://github.com/Erfan817/strongback/actions/workflows/ci.yml)
@@ -21,17 +21,17 @@ Electron + React 三栏工作台 · Python / LangGraph Sidecar · 事件溯源 �
 
 ## Strongback 是什么？
 
-Strongback 是一个可观察、可恢复、可评测的桌面端编码排障 Agent 工作台，默认面向 **Python / Git / `pytest`** 研发场景。
+Strongback 是一个可观察、可恢复、可评测的**证据驱动智能排障助手**，面向研发测试与运行故障。它从 **Python / Git / `pytest`** 场景起步，规划联合分析日志、配置中心、MySQL、Redis、Kafka、代码和测试结果。
 
-它不做“黑盒聊天”，而是把一个排障任务拆成四阶段有界闭环：
+它不把排障简化成黑盒聊天，而是围绕一次 `Incident` 组织多数据源调查：
 
 ```text
-issue_diagnosis → coding → review → validation
-       ↑                         │
-       └──── 有界回退（最多 2 次）─┘
+incident_intake → evidence_collection → timeline_correlation
+                                      → root_cause_analysis
+                                      → remediation_validation
 ```
 
-每一次模型推理、工具调用、阶段交接与人工审批都会落盘到 `events.jsonl`，因此可以：
+当前已实现的 `issue_diagnosis → coding → review → validation` 继续作为编码排障兼容流程保留。每一次模型推理、工具调用、阶段交接与人工审批都会落盘到 `events.jsonl`。规划中的 Evidence 查询也必须沿用这条事件溯源链路，因此可以：
 
 - 实时观察 Agent 的每一步 Trace；
 - 在崩溃或中断后从事件日志确定性恢复；
@@ -39,6 +39,8 @@ issue_diagnosis → coding → review → validation
 - 对 Skills、知识库与 MCP 的增益进行可复现的 A/B 分层评测。
 
 ## 核心特性
+
+> 当前 v0.1.0 已实现的能力与规划中的智能排障能力分开描述。日志、配置中心、MySQL、Redis、Kafka 连接器目前属于后续建设项。
 
 | 能力 | 说明 |
 |---|---|
@@ -50,8 +52,9 @@ issue_diagnosis → coding → review → validation
 | **四阶段有界闭环** | 每个阶段有独立 Stage ACL、结构化交接契约与最大回退次数；Review `BLOCK` 或 Validation 失败会带上下文回退至 Coding。 |
 | **安全沙箱与人工审批** | `Workspace.resolve_safe()` 拦截路径逃逸与越界符号链接；`edit_file` / `write_file` / `run_tests` 等高危工具在桌面端触发审批挂起，等待人工允许或拒绝。 |
 | **`stdio` MCP Client** | 基于标准库 `subprocess` + JSON-RPC 2.0 接入外部 MCP Server，复用 Stage ACL、事件日志与工具输出截断预算。 |
-| **离线确定性评测** | 内置 17 道 PC 研发排障题与四维评分器，对比 `baseline` / `skills_only` / `full` 三组配置，CI 自动执行区分度门禁。 |
+| **离线确定性评测** | 内置 17 道离线契约回归题与四维评分器，对比 `baseline` / `skills_only` / `full` 三组配置，CI 自动执行区分度门禁。 |
 | **开箱即用的 Windows 安装包** | 内置 PyInstaller 打包的 Sidecar，不依赖本机预装 Python；用户数据（`runs/`、知识库索引、演示工作区）位于 `%APPDATA%\strongback-desktop`。 |
+| **智能排障演进方向** | 规划以 `Incident`、`Evidence`、`Hypothesis` 和 `Connector` 组织日志、配置中心、MySQL、Redis、Kafka、代码与测试结果的联合调查。当前连接器尚未接入。 |
 
 ## 架构总览
 
@@ -66,15 +69,19 @@ flowchart TB
 
     subgraph S["核心运行时 src/strongback/ · Python 3.11+ + LangGraph"]
         API["本地 REST + SSE Sidecar<br/>动态端口 + Bearer Token"]
-        PIPE["四阶段 StateGraph<br/>契约校验与有界回退"]
+        PIPE["诊断 StateGraph<br/>Incident · Evidence · Hypothesis"]
+        COMPAT["编码兼容流程<br/>issue_diagnosis → coding → review → validation"]
         EVENTS["EventStore<br/>runs/&lt;run_id&gt;/events.jsonl"]
-        TOOLS["ToolBox<br/>Stage ACL · 路径沙箱 · 审批"]
+        TOOLS["ToolBox / Connector<br/>ACL · 脱敏 · 审批"]
         SKILLS["两段式 Skills"]
         KB["SQLite FTS5 知识库"]
         MCP["stdio MCP Client"]
         API --> PIPE
+        API --> COMPAT
         PIPE --> EVENTS
+        COMPAT --> EVENTS
         PIPE --> TOOLS
+        COMPAT --> TOOLS
         PIPE --> SKILLS
         TOOLS --> KB
         TOOLS --> MCP
@@ -150,6 +157,9 @@ python -m strongback run `
 
 # 分层评测并生成 Markdown 报告
 python -m strongback eval --report reports/report.md
+
+# 真实模型能力评测（配置方式见 benchmarks/README.md，会产生模型 API 费用）
+python -m strongback bench --tasks-dir benchmarks/tasks --trials 1 --configs baseline,skills_only,knowledge_only,full --report reports/bench-first-batch.md
 
 # 查看 Skills Catalog / 阶段注入 / 单个 Skill
 python -m strongback skills
@@ -258,10 +268,14 @@ npm run dist:win
 
 - **Electron 隔离**：渲染进程强制 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`，仅通过 `preload.ts` 暴露最小接口。
 - **路径沙箱**：所有文件工具必须经过 `Workspace.resolve_safe()`，拒绝绝对路径、`../` 越界与指向工作区外的符号链接。
-- **Stage ACL**：诊断与审查阶段只读；仅 Coding 允许写文件；仅 Validation 允许执行测试。
+- **排障数据最小权限**：规划中的外部 Connector 默认只读，使用专用账号、查询超时、结果上限、查询审计和脱敏策略。
+- **证据可追溯**：根因结论必须引用统一 `Evidence` 对象，包含来源、范围、时间窗口和 `evidence_id`。
+- **Stage ACL**：编码兼容流程中诊断与审查阶段只读；仅 Coding 允许写文件；仅 Validation 允许执行测试。新的排障流程默认只读，修复动作独立审批。
 - **精准编辑**：`edit_file` 要求 `old_string` 在文件中严格唯一匹配，否则返回结构化错误与行号提示。
-- **高危审批**：写文件与执行测试在桌面端挂起等待人工审批，审批结果写入事件日志。
-- **上下文预算**：长工具输出自动截断并保留头尾，避免撑爆模型上下文。
+- **高危审批**：写文件、执行测试、敏感数据访问和修复动作在桌面端挂起等待人工审批，审批结果写入事件日志。
+- **上下文预算**：长工具输出自动截断并保留头尾，后续连接器结果需要支持分页或落盘引用。
+
+> 当前版本的路径沙箱只约束内置文件工具，`run_tests` 仍可能以当前用户权限执行工作区代码。完整执行隔离和真实数据源连接器属于后续建设项。
 
 ## 文档导航
 
@@ -274,6 +288,7 @@ npm run dist:win
 - [测试文档](docs/05-测试文档.md)：L1–L4 测试矩阵与评测门禁
 - [发布说明](docs/06-发布说明.md)：版本发布记录、验证结果与已知限制
 - [对标改进清单](docs/07-对标改进清单.md)：对照同类开源项目的能力缺口与优化排期
+- [智能排障产品与架构决策](docs/08-智能排障产品与架构决策.md)：Incident、Evidence、Connector 与根因分析主线
 
 ## License
 

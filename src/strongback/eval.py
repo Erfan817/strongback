@@ -1,7 +1,9 @@
-"""Strongback 分层评测器：baseline / skills_only / full 三组对照、四维评分与 CI 门禁。
+"""Strongback 离线契约回归套件：baseline / skills_only / full 三组对照、四维评分与 CI 门禁。
 
-设计要点：
-- 100% 离线确定性：所有任务均使用 ``ScriptedModel`` 驱动，不依赖真实大模型 API Key 或外网；
+定位说明：
+- 本模块是**离线契约回归套件**，不是模型能力评测。所有任务均由 ``ScriptedModel`` 按预置剧本驱动，
+  用于在 CI 中防止流水线契约、工具权限、知识溯源与门禁逻辑退化；
+- 真实模型能力评测请使用 ``strongback.bench``（``python -m strongback bench``），两者报告不得混用；
 - 四维评分权重固定为：契约合规 20% + 过程规范 20% + 知识溯源 30% + 验证结果 30%；
 - 评分全部从 ``events.jsonl`` 与工具真实执行结果中提取，不信任模型自述；
 - 门禁阈值：``full`` pass@1 >= 0.85、``baseline`` pass@1 <= 0.20、差值 >= 0.50。
@@ -1000,12 +1002,16 @@ def render_report(result: dict[str, Any]) -> str:
     configs = result["configs"]
     generated_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
     lines: list[str] = [
-        "# Strongback 分层评测报告",
+        "# Strongback 离线契约回归报告",
         "",
         f"- 生成时间：{generated_at}",
+        f"- 评测类型：离线契约回归（`ScriptedModel` 剧本回放，不代表模型能力）",
         f"- 评测题数：{result['tasks']}",
         f"- 单题通过阈值：{result['pass_threshold']:.2f}",
         f"- 门禁结论：**{'PASS' if gate['passed'] else 'FAIL'}**",
+        "",
+        "> 本报告用于 CI 防退化：验证四阶段契约、Stage ACL、知识溯源与验证门禁逻辑不被破坏。",
+        "> 真实模型能力评测请运行 `python -m strongback bench`，生成独立的真实模型评测报告。",
         "",
         "## 1. 门禁判定",
         "",

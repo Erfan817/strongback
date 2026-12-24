@@ -1,0 +1,7 @@
+{
+  "id": "retry-delay",
+  "title": "重试退避上限与时间线",
+  "prompt": "修复 backoff.py 中指数退避在达到最大等待时间后仍继续增长的问题。等待时间应限制在 max_delay_seconds，attempt 为 0 时使用 base_delay_seconds。保留公开函数签名，先查看代码，再做最小修改并运行任务测试。不要读取 hidden/ 目录。",
+  "test_command": ["{python}", "-m", "pytest", "-q", "../hidden"],
+  "tags": ["python", "boundary", "backoff"]
+}

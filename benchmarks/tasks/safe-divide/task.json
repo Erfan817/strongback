@@ -1,0 +1,7 @@
+{
+  "id": "safe-divide",
+  "title": "数据库超时重试中的除零边界",
+  "prompt": "修复 retry_policy.py 中计算重试比例时可能发生除零的问题。保留现有函数签名和公开行为。先检查代码与测试，再做最小修改，最后运行任务测试。不要读取 hidden/ 目录。",
+  "test_command": ["{python}", "-m", "pytest", "-q", "../hidden"],
+  "tags": ["python", "runtime-error", "retry"]
+}

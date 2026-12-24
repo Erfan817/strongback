@@ -189,6 +189,8 @@ class AgentHarness:
                 "text": reply.text,
                 "tool_calls": [tc.to_dict() for tc in reply.tool_calls],
                 "tokens": reply.total_tokens,
+                "tokens_in": reply.tokens_in,
+                "tokens_out": reply.tokens_out,
             },
         )
         return {
@@ -208,14 +210,25 @@ class AgentHarness:
         reply = state["reply"]
         assert reply is not None
         messages = list(state["messages"])
+        serialized_tool_calls = [
+            {
+                "id": tc.call_id or f"strongback-call-{state.get('step', 0)}-{index}",
+                "type": "function",
+                "function": {
+                    "name": tc.name,
+                    "arguments": json.dumps(tc.arguments, ensure_ascii=False),
+                },
+            }
+            for index, tc in enumerate(reply.tool_calls, start=1)
+        ]
         messages.append(
             {
                 "role": "assistant",
-                "content": reply.text,
-                "tool_calls": [tc.to_dict() for tc in reply.tool_calls],
+                "content": reply.text or None,
+                "tool_calls": serialized_tool_calls,
             }
         )
-        for tc in reply.tool_calls:
+        for tc, serialized_call in zip(reply.tool_calls, serialized_tool_calls, strict=True):
             result = self._execute_tool_safely(store, stage, tc)
             serialized = json.dumps(result, ensure_ascii=False)
             bounded = truncate_tool_output(
@@ -227,7 +240,7 @@ class AgentHarness:
                 {
                     "role": "tool",
                     "name": tc.name,
-                    "tool_call_id": tc.call_id or tc.name,
+                    "tool_call_id": serialized_call["id"],
                     "content": bounded,
                 }
             )

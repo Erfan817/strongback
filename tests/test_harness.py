@@ -87,6 +87,13 @@ def test_tool_exception_is_converted_to_observation_and_truncated() -> None:
         second_call_messages = model.recorded_calls[1]["messages"]
         tool_msgs = [m for m in second_call_messages if m.get("role") == "tool"]
         assert len(tool_msgs) == 2
+        assistant_calls = [m for m in second_call_messages if m.get("role") == "assistant" and m.get("tool_calls")]
+        assert len(assistant_calls) == 1
+        serialized_calls = assistant_calls[0]["tool_calls"]
+        assert all(call.get("id") and call.get("type") == "function" for call in serialized_calls)
+        assert [message["tool_call_id"] for message in tool_msgs] == [
+            call["id"] for call in serialized_calls
+        ]
         assert "RuntimeError: 模拟工具崩溃" in tool_msgs[0]["content"]
         assert "已截断" in tool_msgs[1]["content"]
 

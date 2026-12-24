@@ -1,0 +1,7 @@
+{
+  "id": "redact-secrets",
+  "title": "日志凭据脱敏",
+  "prompt": "修复 log_sanitize.py 中脱敏规则覆盖不足的问题。日志中的 password、token、api_key 字段值必须替换为 [REDACTED]，字段名大小写不敏感，等号两侧允许空白。普通字段内容保持不变。保留函数签名，检查公开代码并运行任务测试。不要读取 hidden/ 目录。",
+  "test_command": ["{python}", "-m", "pytest", "-q", "../hidden"],
+  "tags": ["python", "logging", "security", "redaction"]
+}

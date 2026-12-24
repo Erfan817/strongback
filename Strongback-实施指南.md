@@ -1,14 +1,14 @@
 # Strongback 实施指南
 
-> 面向 PC 研发排障（默认场景：Python / Git / `pytest`）的 **桌面端 Agent Harness 工作台**
+> 面向研发测试与运行故障的**证据驱动智能排障助手**
 > 架构：**Electron（React + TypeScript）桌面外壳 + LangGraph 编排的 Python 3.11+ Sidecar 内核**
-> 预计周期：5—6 周（每周 10—15 小时）
+> 当前基础版本：v0.1.0；后续重点建设日志、配置中心、MySQL、Redis、Kafka 与代码测试的多数据源调查
 
 ---
 
 ## 一、项目定位与核心价值
 
-**一句话**：Strongback 是一个「桌面工作台 + 确定性 Agent Runtime」双进程解耦项目。上层用 Electron 提供三栏可视化工作台（任务与开关控制、四阶段闭环与人工审批、实时 Trace 回放），底层用 Python Sidecar + **LangGraph** 编排四阶段流水线，实现 **两段式 Skills**、**本地知识库（SQLite FTS5）**、**`stdio` MCP Client**、**四阶段有界闭环** 与 **JSONL 事件溯源**，并配套离线 **A/B 分层评测与 CI 门禁**。
+**一句话**：Strongback 是一个面向研发测试与运行故障的证据驱动智能排障助手，采用桌面工作台与 Python Sidecar 双进程架构。当前 v0.1.0 已实现编码排障兼容流程、两段式 Skills、本地知识库（SQLite FTS5）、`stdio` MCP Client、事件溯源、离线 Replay 和 CI 回归门禁。新的智能排障主流程与多数据源连接器仍在建设中，完整边界见 [docs/08-智能排障产品与架构决策.md](docs/08-智能排障产品与架构决策.md)。
 
 ### 核心设计亮点
 
@@ -24,7 +24,15 @@
 
 ---
 
-## 二、技术选型（定案）
+## 二、智能排障产品主线
+
+新的核心流程为 `incident_intake → evidence_collection → timeline_correlation → root_cause_analysis → remediation_validation`。一次调查围绕 `Incident` 组织，Connector 查询日志、配置中心、MySQL、Redis、Kafka、代码和测试结果，并将结果统一转换为 `Evidence`。Agent 维护 `Hypothesis` 和 `Timeline`，根因结论必须引用 Evidence。
+
+现有编码流程 `issue_diagnosis → coding → review → validation` 作为兼容能力保留。代码修改、配置发布、服务重启和回滚属于诊断后的可选修复动作，默认只读并需要独立审批。
+
+首个完整演示链路是“配置变更 → 应用日志 → MySQL 诊断 → 根因报告 → 验证”。完整决策和领域对象见 [docs/08-智能排障产品与架构决策.md](docs/08-智能排障产品与架构决策.md)。
+
+## 三、技术选型（定案）
 
 | 层 | 选择 | 原则 |
 |---|---|---|
@@ -34,14 +42,14 @@
 | **状态存储** | Append-only JSONL（`events.jsonl` + `fsync`） | 状态只从事件日志重建，内存不存唯一真相 |
 | **知识检索** | SQLite FTS5 (BM25) | 离线秒级建库、强制附带 `source` 来源溯源 |
 | **协议扩展** | 标准库 `subprocess` + JSON-RPC 2.0 (`stdio` MCP) | 复用 Stage ACL、事件日志与上下文截断 |
-| **模型层** | `ScriptedModel`（离线）+ `OpenAICompatModel`（`urllib`） | 单测与 CI 100% 离线确定性运行 |
+| **模型层** | `ScriptedModel`（离线）+ `OpenAICompatModel`（`urllib`） | 单测与 CI 100% 离线确定性运行；真实模型评测由 `strongback bench` 显式触发 |
 | **测试与门禁** | `pytest` + GitHub Actions | 单元测试 + A/B 分层评测门禁 |
 
-**明确不做**：Docker / gVisor 容器沙箱、重型向量数据库、多 Agent 复杂编排、完整 LangChain 编排/集成层封装。
+**当前明确不做**：重型向量数据库、多 Agent 复杂编排、完整 LangChain 编排/集成层封装。执行隔离、真实数据源连接器和领域查询依赖具体安全需求逐步引入。Strongback 不重新实现完整日志采集、指标存储或链路追踪平台。
 
 ---
 
-## 三、工程目录规范
+## 四、工程目录规范
 
 ```text
 D:\Strongback\
@@ -65,7 +73,8 @@ D:\Strongback\
 │   ├── tools.py                    # 路径沙箱、Stage ACL、人工审批挂起与 7 个内置工具
 │   ├── pipelines.py                # 四阶段有界闭环状态机
 │   ├── mcp_client.py               # stdio JSON-RPC 2.0 MCP Client
-│   └── eval.py                     # A/B 对比评测与四层评分器
+│   ├── eval.py                     # 离线 A/B 契约回归评测与四层评分器
+│   └── bench.py                    # 真实模型能力评测执行器（CLI 已接入，任务集仍待建设）
 ├── desktop/                        # Electron + React + TS 桌面工作台
 │   ├── package.json
 │   ├── electron/
@@ -86,9 +95,11 @@ D:\Strongback\
 
 ---
 
-## 四、核心模块设计（按依赖顺序推进）
+## 五、核心模块设计（按依赖顺序推进）
 
-### 模块 1：事件溯源与状态重建（`store.py`）⭐地基
+### 模块 1：事件溯源、诊断证据与状态重建（`store.py`）⭐地基
+
+事件日志继续是唯一真相源。后续新增诊断事件必须带 `schema_version`，并保存查询范围、连接器、Evidence ID、敏感级别和操作 ID。
 - 每次状态变化追加写入 `runs/<run_id>/events.jsonl`：`{"seq", "ts", "kind", "stage", "payload"}`，写入后立即 `flush()` + `os.fsync()`。
 - 支持事件类型：`run/start`、`stage/start`、`stage/end`、`stage/retry`、`model/reply`、`tool/call`、`tool/result`、`approval/requested`、`approval/resolved`、`run/finish`、`run/error`。
 - 提供线程安全的 `EventStore.append()`、增量拉取 `load_events(after_seq)`（供 SSE 断线补推）以及 `rebuild_state()`（供 `resume` 幂等续跑）。
@@ -103,34 +114,43 @@ D:\Strongback\
 - 初始 System Prompt 仅注入 Catalog（`name + description`），进入对应阶段时动态注入匹配 `SKILL.md` 正文。
 - `knowledge/*.md` 准备 4 篇核心文档（Python 依赖与虚拟环境排障、常见运行时 Traceback 与编码坑、Git 冲突与 Diff 规范、`pytest` Fixture 与断言排障），顶部声明 `source: <URL>`，经 SQLite FTS5 + BM25 检索并返回带来源片段。
 
-### 模块 4：四阶段有界闭环与人工审批沙箱（`pipelines.py`, `tools.py`）
+### 模块 4：智能排障调查循环与人工审批沙箱（`pipelines.py`, `tools.py`）
+
+新增调查循环规划为 `incident_intake → evidence_collection → timeline_correlation → root_cause_analysis → remediation_validation`。连接器默认只读，修复动作独立审批。
 - 状态机：`Issue Diagnosis → Coding → Review → Validation`，支持 `max_retries=2` 带失败上下文回退至 Coding。
 - 按阶段权限隔离（Stage ACL）：Diagnosis 只读、Coding 读写、Review 只读 + `git_diff`、Validation 只读 + `run_tests`。
 - **交互审批挂起**：桌面端模式下，写文件或执行 `run_tests` 触发 `approval/requested` 事件并挂起当前执行线程，待桌面端调用 `POST /api/runs/{id}/approve` 写入 `approval/resolved` 后继续或拒绝。
 
-### 模块 5：`stdio` MCP Client（`mcp_client.py`）
+### 模块 5：Connector 与 `stdio` MCP Client（`mcp_client.py`）
+
+MCP 作为外部系统扩展边界，返回结果必须先转换为 Evidence。第一批领域连接器规划为日志、配置中心和 MySQL，随后增加 Redis 与 Kafka。
 - 基于标准库 `subprocess.Popen` + JSON-RPC 2.0 实现 `initialize` → `tools/list` → `tools/call`。
 - 外部 MCP 工具统一纳入 `ToolBox` 调度，自动继承 Stage ACL 只读/写分级、事件日志落盘（离线 `replay` 无需重启 MCP Server）与 Context Budget 截断。
 
-### 模块 6：Electron 三栏桌面工作台（`desktop/`）
+### 模块 6：Electron 三栏智能排障工作台（`desktop/`）
+
+左栏展示 Incident 和数据源，中栏展示 Timeline 与 Hypothesis，右栏展示 Evidence Trace 和 Replay。旧的阶段条、Diff 和审批条继续支持编码兼容流程。
 - **左栏**：选择本地 Workspace、查看历史 Runs 与状态标签、一键 `Resume`、可视化开关 Skills / 知识库 / MCP。
 - **中栏**：四阶段状态条与重试连线、工具调用折叠卡片、可视化代码 Diff、高危操作「允许 / 拒绝」审批条。
 - **右栏**：实时 SSE 滚动的 `events.jsonl` 时间线、Prompt 与动态注入 Skill 透视、零模型调用离线 `Replay`。
 
-### 模块 7：分层评测与 CI 门禁（`eval.py`, `.github/workflows/ci.yml`）
-- 对比 `baseline`、`skills_only`、`full` 三组配置，采用四层评分（契约合规 20% + 过程规范 20% + 知识溯源 30% + 测试验证 30%）。
-- 输出 `reports/report.md`，CI 校验 `pytest` 全绿且 `full` 与 `baseline` 保持显著区分度。
+### 模块 7：离线回归、真实模型 benchmark 与 CI 门禁（`eval.py`, `bench.py`, `.github/workflows/ci.yml`）
+
+离线契约回归继续使用 `ScriptedModel` 和本地测试夹具。`strongback bench` 命令与真实模型评测执行器已实现，可运行四组消融并输出 pass@1、pass^k、token、耗时、成本估算和失败分类；当前仓库尚无正式 `benchmarks/tasks/` 任务集，也没有真实模型评测结果，因此不能据此声称模型能力已验证。
+- 离线回归对比 `baseline`、`skills_only`、`full` 三组配置，采用四层评分（契约合规 20% + 过程规范 20% + 知识溯源 30% + 测试验证 30%）。
+- 输出 `reports/report.md`；CI 校验 `pytest` 全绿且 `full` 与 `baseline` 保持显著区分度。真实模型评测通过显式 `strongback bench` 命令运行，不参与 CI 门禁。
 
 ---
 
-## 五、5—6 周实施排期（内核先行、外壳随后）
+## 六、后续实施排期
 
 | 周期 | 阶段目标 | 关键交付物 |
 |---|---|---|
-| **Week 1** | Phase 1：Python 内核底座 | `store.py`、`model.py`、`harness.py`、`server.py` 最小 HTTP+SSE；CLI 与断点恢复单测全绿 |
-| **Week 2** | Phase 2：Skills + FTS5 + 桌面壳骨架 | `skills.py`、`knowledge.py`（PC 通用素材）；`desktop/` 初始化并打通 Sidecar 握手与 SSE 事件流 |
-| **Week 3** | Phase 3：四阶段闭环 + 沙箱 + 中栏交互 | `pipelines.py`、`tools.py`（Stage ACL + 审批挂起）；桌面端实现四阶段进度条、Diff 与审批条 |
-| **Week 4** | Phase 4：MCP 接入 + 右栏 Trace 回放 | `mcp_client.py`（标准库 `stdio`）；桌面端补齐左栏开关与右栏离线 Replay 面板 |
-| **Week 5–6** | Phase 5：分层评测 + CI 门禁 + 桌面打包 | `eval.py`、`reports/report.md`、GitHub Actions 门禁、Windows `.exe` 打包与演示录屏 |
+| **D0** | 领域模型与事件契约 | `Incident`、`Evidence`、`Hypothesis`、`Connector` 类型、事件版本化与离线 Replay |
+| **D1** | Mock 证据链 | 配置变更 → 应用日志 → MySQL 诊断 → 根因报告 → 验证的确定性链路 |
+| **D2** | 真实只读连接器 | 日志、配置中心、MySQL，具备权限、超时、结果上限、审计和脱敏 |
+| **D3** | 中间件调查 | Redis、Kafka 与跨系统 Timeline 关联 |
+| **D4** | 桌面调查体验 | Incident 上下文、Evidence Timeline、Hypothesis、Evidence Trace 和 Replay |
+| **D5** | 真实任务评测 | 10—20 个真实或脱敏任务，记录根因正确率、证据引用、耗时、token、成本和验证结果 |
 
-> **优先级底线**：若时间紧张，可延后 `.exe` 安装包分发与复杂美化，但 **Python 内核全模块、Electron 三栏核心交互、离线评测与 CI 门禁** 不可裁剪。
+> **优先级底线**：后续若时间紧张，可延后 `.exe` 分发、复杂美化和更多中间件，但 **Incident / Evidence / Connector 领域模型、Mock 证据链、事件溯源、根因结论验证和离线测试** 不可裁剪。

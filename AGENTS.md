@@ -1,15 +1,19 @@
 # AGENTS.md — Strongback 多 Agent 协同开发规范
 
+> 产品方向已于 2026-12-23 调整为“面向研发测试与运行故障的证据驱动智能排障助手”。完整决策见 `docs/08-智能排障产品与架构决策.md`。
+>
 > 本文档是 **Strongback** 仓库的最高优先级工程契约。任何接入本项目的 AI Agent（Google Antigravity、Codex、Claude Code、DeepSeek Harness 等）在修改代码、重构接口或提交变更前，**必须完整阅读并严格遵守本文档**。
 
 ---
 
 ## 1. 项目一句话定位
 
-**Strongback** 是一个面向 PC 研发排障（默认场景：**Python / Git / `pytest`**）的**桌面端 Agent Harness 工作台**，采用双进程解耦架构：
+**Strongback** 是一个面向研发测试与运行故障的**证据驱动智能排障助手**，默认从 Python / Git / `pytest` 场景起步，并逐步联合分析日志、配置中心、MySQL、Redis、Kafka、代码与测试结果。它采用双进程解耦架构：
 
-- **桌面外壳（`desktop/`）**：Electron + React + TypeScript + Vite（三栏工作台：任务与能力开关、四阶段闭环与人工审批、实时 Trace 与离线 Replay）。
-- **核心运行时（`src/strongback/`）**：Python 3.11+ Sidecar，编排层采用 **LangGraph**（`StateGraph`），存储、REST/SSE、MCP 与沙箱仍基于标准库实现；通过本地 `127.0.0.1` HTTP REST + SSE 驱动，同时保留 CLI 供 `pytest` 与 CI 离线门禁调用。
+- **桌面外壳（`desktop/`）**：Electron + React + TypeScript + Vite（三栏工作台：事件上下文与数据源、调查时间线与根因假设、证据 Trace 与离线 Replay）。
+- **核心运行时（`src/strongback/`）**：Python 3.11+ Sidecar，编排层采用 **LangGraph**（`StateGraph`），存储、REST/SSE、MCP 与沙箱仍基于标准库实现；通过本地 `127.0.0.1` HTTP REST + SSE 驱动，同时保留 CLI 供离线回归、benchmark 与 CI 门禁调用。
+
+产品与架构方向以 [`docs/08-智能排障产品与架构决策.md`](docs/08-智能排障产品与架构决策.md) 为准。当前 v0.1.0 已实现的编码排障闭环是兼容能力，新的主流程是 `incident_intake → evidence_collection → timeline_correlation → root_cause_analysis → remediation_validation`。
 
 ---
 
@@ -18,7 +22,7 @@
 任何 Agent **严禁**以“更方便”或“最佳实践”为由违反以下约束（如需变更，必须先征得人类维护者书面同意）：
 
 1. **依赖策略：优先成熟库，显式声明，不重复造轮子**：`src/strongback/` 允许使用成熟、活跃维护的第三方运行时库（当前已引入 `langgraph`，自动携带其必需依赖 `langchain-core`）；凡新增第三方运行时依赖，必须在 `pyproject.toml` 显式声明并在本文件登记。无需为了“保持零依赖”而手写已有成熟方案的能力（例如图执行、checkpoint、中断恢复）。仍需保留的底线：不引入完整 LangChain 编排/集成层（需要具体能力时按需引入对应子包），不在测试中依赖真实大模型 API Key 或外网访问，路径沙箱与 Electron 安全隔离不得放松。
-2. **业务场景固定为 PC 通用研发（Python / Git / `pytest`）**：严禁将默认 Skills、知识库或示例工作区改回 Android / Kotlin / Gradle。
+2. **业务场景固定为研发测试与运行故障排查**：默认从 Python / Git / `pytest` 场景起步，后续联合分析日志、配置中心、MySQL、Redis、Kafka、代码与测试结果。严禁将默认 Skills、知识库或示例工作区改回 Android / Kotlin / Gradle，也不得把产品主线重新收窄为纯编码 Agent。
 3. **纯事件溯源（Event Sourcing）**：`runs/<run_id>/events.jsonl` 是运行态的**唯一真相源**。LangGraph `StateGraph` 只作为执行引擎，不启用持久化 checkpointer；节点内所有状态变更必须经 `EventStore.append()` 写入 `events.jsonl`（如确需引入 checkpoint，必须通过自定义 `BaseCheckpointSaver` 桥接到 `EventStore`，严禁把 LangGraph 内部 checkpoint 序列化格式当作可恢复状态来源）。所有 `resume` 与 `replay` 必须从 `events.jsonl` 确定性重建。
 4. **Skills 必须两段式加载**：初始 System Prompt 仅注入所有 Skill 的 `name + description` 目录（Catalog），严禁把多个 `SKILL.md` 正文全量塞入 System Prompt；仅进入对应阶段时按需注入匹配 Skill 正文。
 5. **Electron 安全隔离**：渲染进程必须保持 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`。严禁在 React 代码中直接操作文件系统或 `child_process`；仅允许通过 `desktop/electron/preload.ts` 的 `contextBridge` 暴露最小接口。
@@ -43,11 +47,12 @@ D:\Strongback\
 │   ├── 04-开发文档.md # 模块接口、事件 Schema、Electron 边界
 │   ├── 05-测试文档.md # L1–L4 测试矩阵与四层评测门禁
 │   ├── 06-发布说明.md # 版本发布记录、验证结果与已知限制
-│   └── 07-对标改进清单.md # 对照同类开源项目的能力缺口与优化排期
+│   ├── 07-对标改进清单.md # 对照同类开源项目的能力缺口与优化排期
+│   └── 08-智能排障产品与架构决策.md # 多数据源智能排障产品主线与领域模型
 ├── src/strongback/                 # Python Harness 内核（LangGraph 编排 + 标准库基础设施）
 ├── desktop/                        # Electron + React + TS 桌面工程（Phase 2 初始化）
-├── skills/                         # PC 排障 Skills（env-build-doctor / traceback-diagnose / code-review）
-├── knowledge/                      # 带 source URL 的 Python / Git / pytest 知识文档
+├── skills/                         # 研发排障 Skills（代码、日志、配置、数据库与中间件）
+├── knowledge/                      # 带 source URL 的研发排障知识文档
 ├── examples/demo_py_workspace/     # 真实可跑 pytest 的演示工程
 └── tests/                          # pytest 自动化测试套件
 ```
@@ -59,10 +64,10 @@ D:\Strongback\
 多 Agent 并行开发时，以下接口与数据结构作为稳定契约冻结：
 
 ### 4.1 事件日志 Schema（`runs/<run_id>/events.jsonl`）
-每行一条独立 UTF-8 JSON，写入后必须执行 `flush()` + `os.fsync()`，`seq` 从 `1` 起严格连续递增：
+每行一条独立 UTF-8 JSON，写入后必须执行 `flush()` + `os.fsync()`，`seq` 从 `1` 起严格连续递增。现有事件仍兼容无 `schema_version` 的 v0 格式，新事件契约必须带版本字段，并提供旧事件升级逻辑：
 
 ```json
-{"seq": 1, "ts": "2026-12-21T14:48:00.123456+08:00", "kind": "stage/start", "stage": "issue_diagnosis", "payload": {}}
+{"schema_version": 1, "seq": 1, "ts": "2026-12-21T14:48:00.123456+08:00", "kind": "stage/start", "stage": "issue_diagnosis", "payload": {}}
 ```
 
 合法 `kind` 集合（已定义在 `src/strongback/store.py`）：
@@ -71,8 +76,10 @@ D:\Strongback\
 - 推理与工具：`model/reply`、`tool/call`、`tool/result`
 - 人工审批：`approval/requested`、`approval/resolved`
 
-### 4.2 四阶段流水线与 Stage ACL 权限矩阵
-标准阶段名称（严格小写下划线）：`issue_diagnosis` → `coding` → `review` → `validation`（支持 `max_retries = 2` 有界回退至 `coding`）。
+### 4.2 流程与 Stage ACL 权限矩阵
+当前已实现的编码排障兼容流程使用严格小写下划线阶段名：`issue_diagnosis` → `coding` → `review` → `validation`（支持 `max_retries = 2` 有界回退至 `coding`）。
+
+新的产品主流程规划为：`incident_intake` → `evidence_collection` → `timeline_correlation` → `root_cause_analysis` → `remediation_validation`。领域对象、Connector 和 Evidence 契约以 `docs/08-智能排障产品与架构决策.md` 为准。新增流程在代码和测试落地前不得宣称已实现。
 
 | 阶段 (`stage`) | 允许工具（Stage ACL） | 必填结构化交接契约字段 |
 |---|---|---|
@@ -82,6 +89,8 @@ D:\Strongback\
 | `validation` | 只读 + `run_tests` | `command`, `exit_code`, `failed_cases` |
 
 ### 4.3 Context Budget 与安全边界
+
+诊断流程新增的外部数据必须先转换为带来源、时间窗口、查询范围、脱敏状态和唯一 `evidence_id` 的 `Evidence`，根因结论必须能够引用 Evidence。
 - **工具输出截断**：超过 `4000` 字符时保留头尾各 `1500` 字符并插入截断提示。
 - **阶段切换交接**：仅注入上一阶段通过校验的结构化契约，不透传上一阶段原始对话历史。
 - **路径沙箱**：所有文件操作必须先经 `Workspace.resolve_safe(path)` 校验位于 `workspace_root` 内，拦截 `../` 与越界符号链接。
@@ -103,7 +112,9 @@ D:\Strongback\
   - `POST /api/shutdown`
 
 ### 4.5 分层评测门禁指标
-评测必须对比 `baseline`、`skills_only`、`full` 三组配置，权重固定为：**契约合规 20% + 过程规范 20% + 知识溯源 30% + 验证结果 30%**。门禁要求：`full >= 0.85`、`baseline <= 0.20`、差值 `>= 0.50`。
+现有离线编码排障回归评测必须对比 `baseline`、`skills_only`、`full` 三组配置，权重固定为：**契约合规 20% + 过程规范 20% + 知识溯源 30% + 验证结果 30%**。门禁要求：`full >= 0.85`、`baseline <= 0.20`、差值 `>= 0.50`。
+
+新的智能排障评测必须另建真实或脱敏的多数据源任务集，至少评估根因正确性、Evidence 引用、假设排除、查询失败处理、耗时、token、成本和修复后验证。不得用离线 `ScriptedModel` 分数代替真实模型能力结论。
 
 ---
 
@@ -211,9 +222,19 @@ python -m strongback --version
 - **Phase 4（Week 4）：`stdio` MCP 与右栏 Trace 回放**
   - [x] `src/strongback/mcp_client.py` + Mock MCP Server + `tests/test_mcp.py`
   - [x] 桌面端左栏能力开关 + 右栏离线 `Replay` 面板
-- **Phase 5（Week 5–6）：分层评测、CI 门禁与打包发布**
-  - [x] `src/strongback/eval.py` + `reports/report.md` + `tests/test_eval.py`
+- **Phase 5（已完成）：分层评测、CI 门禁与打包发布**
+  - [x] `src/strongback/eval.py` + `reports/report.md` + `tests/test_eval.py`（离线契约回归）
+  - [x] `src/strongback/bench.py` + `strongback bench` CLI + `tests/test_bench.py`（评测执行器已完成，正式任务集与真实模型结果待建设）
   - [x] `.github/workflows/ci.yml` 升级（Python 测试 + 评测门禁 + Electron 构建检查）
   - [x] Windows `.exe` 打包（PyInstaller Sidecar + `electron-builder` NSIS）
   - [x] 发布 `v0.1.0` GitHub Release（Windows NSIS 安装包）
   - [ ] 录制 5 分钟演示视频
+- **下一阶段：多数据源智能排障（规划中）**
+  - [x] 建设首批脱敏代码任务集（5 题，覆盖边界、退避、配置解析、配置差异与日志脱敏；真实多数据源任务仍待建设）
+  - [ ] 运行首轮真实模型评测（用户选定 DeepSeek 和全量首轮，当前环境尚未设置 `DEEPSEEK_API_KEY` 与端点配置）
+  - [ ] 新增 `Incident` / `Evidence` / `Hypothesis` / `Connector` 领域模型与离线契约测试
+  - [ ] 完成配置变更 → 应用日志 → MySQL 诊断 → 根因报告 → 验证的 Mock 完整链路
+  - [ ] 接入日志、配置中心、MySQL 只读连接器
+  - [ ] 接入 Redis、Kafka 与跨系统时间线关联
+  - [ ] 增强查询超时、结果分页、脱敏、取消、成本统计和审批恢复
+  - [ ] 将代码修复、配置修复和测试验证作为诊断后的可选分支

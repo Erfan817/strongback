@@ -310,7 +310,7 @@ def test_full_benchmark_gate_and_report(tmp_path: Path) -> None:
     assert result["configs"]["skills_only"]["pass_at_1"] == pytest.approx(0.0)
 
     report = render_report(result)
-    assert "# Strongback 分层评测报告" in report
+    assert "# Strongback 离线契约回归报告" in report
     assert "门禁结论：**PASS**" in report
     assert "baseline" in report and "skills_only" in report and "full" in report
     assert "知识溯源（30%）" in report
@@ -344,7 +344,7 @@ def test_cli_eval_subset_writes_report_and_returns_gate_code(
     assert payload["configs"]["full"]["pass_at_1"] == pytest.approx(1.0)
     assert payload["configs"]["baseline"]["pass_at_1"] == pytest.approx(0.0)
     assert report_path.is_file()
-    assert "Strongback 分层评测报告" in report_path.read_text(encoding="utf-8")
+    assert "Strongback 离线契约回归报告" in report_path.read_text(encoding="utf-8")
 
 
 def test_cli_eval_rejects_unknown_task_id(

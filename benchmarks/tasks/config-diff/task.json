@@ -1,0 +1,7 @@
+{
+  "id": "config-diff",
+  "title": "配置快照差异检测",
+  "prompt": "修复 config_compare.py 中配置差异计算不完整的问题。函数应返回只存在于任一侧或值不同的键，并且相同值的键不应出现在结果中。输入字典不得被修改，结果按键排序。保留函数签名，先检查代码再运行任务测试。不要读取 hidden/ 目录。",
+  "test_command": ["{python}", "-m", "pytest", "-q", "../hidden"],
+  "tags": ["python", "configuration", "diff"]
+}

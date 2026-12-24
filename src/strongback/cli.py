@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from collections.abc import Sequence
@@ -198,6 +199,47 @@ def build_parser() -> argparse.ArgumentParser:
         help="知识库目录（默认自动定位仓库 knowledge/）",
     )
     eval_parser.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出汇总")
+
+    bench_parser = subparsers.add_parser(
+        "bench",
+        help="使用真实模型运行能力评测（独立于离线契约回归套件，不参与 CI 门禁）",
+    )
+    bench_parser.add_argument(
+        "--model",
+        default=None,
+        help="模型名称（默认读取 STRONGBACK_MODEL，否则 gpt-4o-mini）",
+    )
+    bench_parser.add_argument("--base-url", default=None, help="OpenAI 兼容接口 Base URL")
+    bench_parser.add_argument("--api-key", default=None, help="API Key（默认读取 OPENAI_API_KEY）")
+    bench_parser.add_argument(
+        "--tasks-dir",
+        default="benchmarks/tasks",
+        help="评测任务集目录（默认 benchmarks/tasks）",
+    )
+    bench_parser.add_argument("--task-ids", default=None, help="仅运行指定任务 ID（逗号分隔）")
+    bench_parser.add_argument("--trials", type=int, default=3, help="每组配置的试跑次数（默认 3）")
+    bench_parser.add_argument(
+        "--configs",
+        default=",".join(("baseline", "skills_only", "knowledge_only", "full")),
+        help="逗号分隔的配置列表（默认四组消融配置）",
+    )
+    bench_parser.add_argument(
+        "--report",
+        default="reports/bench.md",
+        help="真实模型评测报告输出路径（默认 reports/bench.md）",
+    )
+    bench_parser.add_argument(
+        "--reliability-report",
+        default=None,
+        help="模型可靠性报告输出路径（默认与 --report 同目录的 model-reliability.md）",
+    )
+    bench_parser.add_argument("--work-dir", default=None, help="评测工作目录（默认系统临时目录）")
+    bench_parser.add_argument("--timeout", type=float, default=300.0, help="单任务隐藏测试超时秒数")
+    bench_parser.add_argument("--price-in", type=float, default=None, help="输入 token 单价（美元/百万）")
+    bench_parser.add_argument("--price-out", type=float, default=None, help="输出 token 单价（美元/百万）")
+    bench_parser.add_argument("--skills-dir", default=None, help="Skills 根目录")
+    bench_parser.add_argument("--knowledge-dir", default=None, help="知识库目录")
+    bench_parser.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出汇总")
 
     return parser
 
@@ -530,6 +572,82 @@ def _handle_eval(args: argparse.Namespace) -> int:
     return 0 if gate["passed"] else 1
 
 
+def _handle_bench(args: argparse.Namespace) -> int:
+    """运行真实模型能力评测并写出评测报告与可靠性报告。"""
+    from strongback.bench import (
+        BenchError,
+        BenchRunner,
+        load_bench_tasks,
+        write_bench_report,
+        write_reliability_report,
+    )
+
+    task_ids: list[str] | None = None
+    if args.task_ids:
+        task_ids = [item.strip() for item in args.task_ids.split(",") if item.strip()]
+    configs = [item.strip() for item in args.configs.split(",") if item.strip()]
+
+    try:
+        tasks = load_bench_tasks(args.tasks_dir, task_ids=task_ids)
+    except (BenchError, OSError, json.JSONDecodeError) as exc:
+        print(f"[ERROR] 加载评测任务集失败: {exc}", file=sys.stderr)
+        return 1
+
+    model_label = args.model or os.environ.get("STRONGBACK_MODEL") or "gpt-4o-mini"
+
+    def _factory() -> OpenAICompatModel:
+        return OpenAICompatModel(
+            base_url=args.base_url,
+            api_key=args.api_key,
+            model=model_label,
+        )
+
+    try:
+        runner = BenchRunner(
+            model_factory=_factory,
+            model_label=model_label,
+            tasks=tasks,
+            trials=args.trials,
+            configs=configs,
+            work_root=args.work_dir,
+            skills_dir=args.skills_dir,
+            knowledge_dir=args.knowledge_dir,
+            task_timeout=args.timeout,
+        )
+        result = runner.run()
+    except (BenchError, ModelError, OSError) as exc:
+        print(f"[ERROR] 真实模型评测失败: {exc}", file=sys.stderr)
+        return 1
+
+    report_path = write_bench_report(
+        result,
+        args.report,
+        price_in=args.price_in,
+        price_out=args.price_out,
+    )
+    reliability_path = args.reliability_report
+    if reliability_path is None:
+        reliability_path = str(Path(args.report).with_name("model-reliability.md"))
+    write_reliability_report(result, reliability_path)
+
+    if args.as_json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        for config_name, summary in result["configs"].items():
+            print(
+                f"[strongback] bench {config_name}: pass@1={summary['pass_at_1']:.2f} "
+                f"pass^k={summary['pass_k']:.2f} "
+                f"tokens={summary['avg_tokens_total']:.0f} "
+                f"duration={summary['avg_duration_s']:.2f}s "
+                f"tool_errors={summary['avg_tool_errors']:.1f}"
+            )
+        print(
+            f"[strongback] bench model={model_label} tasks={result['task_count']} "
+            f"trials={result['trials']} report={report_path} reliability={reliability_path}"
+        )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI 主入口函数。"""
     parser = build_parser()
@@ -581,6 +699,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _handle_run(args)
     if args.command == "eval":
         return _handle_eval(args)
+    if args.command == "bench":
+        return _handle_bench(args)
 
     print(f"[strongback] '{args.command}' is scaffolded and ready for Phase 3+ implementation.")
     return 0
