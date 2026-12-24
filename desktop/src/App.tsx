@@ -6,6 +6,7 @@ import {
 } from './api';
 import type {
   Capabilities,
+  DiagnosticSnapshot,
   EventRecord,
   RunSummary,
   RuntimeInfo,
@@ -36,7 +37,9 @@ export default function App(): React.JSX.Element {
   const [workspace, setWorkspace] = useState('');
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [events, setEvents] = useState<EventRecord[]>([]);
+  const [diagnostic, setDiagnostic] = useState<DiagnosticSnapshot | null>(null);
   const [offlineReplay, setOfflineReplay] = useState(false);
+  const [replayRequested, setReplayRequested] = useState(false);
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
   const [streamNotice, setStreamNotice] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
@@ -103,6 +106,7 @@ export default function App(): React.JSX.Element {
   // 3. 切换 Run：先拉取离线 Replay 快照，再订阅实时 SSE（终端状态无需订阅）
   useEffect(() => {
     setEvents([]);
+    setDiagnostic(null);
     setOfflineReplay(false);
     setSelectedSeq(null);
     setStreamNotice(null);
@@ -110,6 +114,24 @@ export default function App(): React.JSX.Element {
 
     let disposed = false;
     let subscription: EventStreamSubscription | null = null;
+    let refreshingDiagnostic = false;
+    let diagnosticRefreshPending = false;
+    const refreshDiagnostic = async (): Promise<void> => {
+      diagnosticRefreshPending = true;
+      if (refreshingDiagnostic) return;
+      refreshingDiagnostic = true;
+      try {
+        while (diagnosticRefreshPending && !disposed) {
+          diagnosticRefreshPending = false;
+          const replay = await client.replayRun(selectedRunId);
+          if (!disposed && replay.ok) setDiagnostic(replay.diagnostic ?? null);
+        }
+      } catch (err) {
+        if (!disposed) setStreamNotice(`调查报告刷新失败：${errorText(err)}`);
+      } finally {
+        refreshingDiagnostic = false;
+      }
+    };
 
     const load = async (): Promise<void> => {
       try {
@@ -123,8 +145,14 @@ export default function App(): React.JSX.Element {
         }
         const snapshot = replay.events ?? [];
         setEvents(snapshot);
+        setDiagnostic(replay.diagnostic ?? null);
         const lastSeq = snapshot.length > 0 ? snapshot[snapshot.length - 1].seq : 0;
         const status = replay.state?.status ?? '';
+        if (replayRequested) {
+          setOfflineReplay(true);
+          setStreamNotice('OFFLINE REPLAY · 0 API CALLS');
+          return;
+        }
         if (status === 'PASS' || status === 'FAIL' || status === 'CORRUPT') {
           setOfflineReplay(true);
           setStreamNotice(
@@ -142,12 +170,16 @@ export default function App(): React.JSX.Element {
             setOfflineReplay(false);
             setStreamNotice(null);
             setEvents((prev) => upsertBySeq(prev, [ev]));
+            if (/^(incident|evidence|timeline|hypothesis|diagnosis|remediation|validation)\//.test(ev.kind)) {
+              void refreshDiagnostic();
+            }
           },
           onDone: () => {
             if (disposed) return;
             setOfflineReplay(true);
             setStreamNotice('事件流结束（终态）。');
             void refreshCapabilitiesAndRuns();
+            void refreshDiagnostic();
           },
           onError: (message) => {
             if (!disposed) setStreamNotice(message);
@@ -167,7 +199,7 @@ export default function App(): React.JSX.Element {
       disposed = true;
       subscription?.close();
     };
-  }, [client, selectedRunId, refreshCapabilitiesAndRuns]);
+  }, [client, selectedRunId, refreshCapabilitiesAndRuns, replayRequested]);
 
   const runState = useMemo(
     () => (selectedRunId ? rebuildRunState(selectedRunId, events) : null),
@@ -213,6 +245,7 @@ export default function App(): React.JSX.Element {
         return;
       }
       await refreshCapabilitiesAndRuns();
+      setReplayRequested(false);
       setSelectedRunId(runId);
     } catch (err) {
       setBanner(`创建任务失败：${errorText(err)}`);
@@ -228,6 +261,7 @@ export default function App(): React.JSX.Element {
         return;
       }
       await refreshCapabilitiesAndRuns();
+      setReplayRequested(false);
       if (selectedRunId === runId) {
         // 触发重新订阅：通过先清空再选回实现
         setSelectedRunId(null);
@@ -256,24 +290,13 @@ export default function App(): React.JSX.Element {
     }
   };
 
-  const handleOpenReplay = async (): Promise<void> => {
-    if (!client || !selectedRunId) return;
-    try {
-      const replay = await client.replayRun(selectedRunId);
-      if (!replay.ok) {
-        setBanner(`Replay 失败：${replay.error ?? 'unknown'}`);
-        return;
-      }
-      setEvents(replay.events ?? []);
-      setOfflineReplay(true);
-      setSelectedSeq(null);
-      setStreamNotice('OFFLINE REPLAY · 0 API CALLS');
-    } catch (err) {
-      setBanner(`Replay 失败：${errorText(err)}`);
-    }
+  const handleOpenReplay = (): void => {
+    // 让订阅 effect 清理 SSE 和执行中的投影刷新，再加载固定离线快照。
+    setReplayRequested(true);
   };
 
   const handleBackToLive = (): void => {
+    setReplayRequested(false);
     if (!selectedRunId) return;
     const id = selectedRunId;
     setSelectedRunId(null);
@@ -333,10 +356,27 @@ export default function App(): React.JSX.Element {
           selectedRunId={selectedRunId}
           onSelectRun={(id) => {
             setBanner(null);
+            setReplayRequested(false);
             setSelectedRunId(id);
           }}
           onResumeRun={(id) => void handleResumeRun(id)}
           onCreateTask={handleCreateTask}
+          onCreateInvestigation={async (files) => {
+            if (!client) return;
+            const runId = `investigation_${Date.now()}`;
+            try {
+              const response = await client.createInvestigation({ run_id: runId, workspace, ...files });
+              if (!response.ok) {
+                setBanner(`创建调查失败：${response.error ?? 'unknown'}`);
+                return;
+              }
+              await refreshCapabilitiesAndRuns();
+              setReplayRequested(false);
+              setSelectedRunId(runId);
+            } catch (err) {
+              setBanner(`创建调查失败：${errorText(err)}`);
+            }
+          }}
           toggles={toggles}
           onToggle={(key, value) => setToggles((prev) => ({ ...prev, [key]: value }))}
           busy={!ready}
@@ -345,6 +385,19 @@ export default function App(): React.JSX.Element {
           runId={selectedRunId}
           state={runState}
           events={events}
+          diagnostic={diagnostic}
+          onSelectEvidence={(evidenceId) => {
+            const event = events.find((item) => {
+              if (item.kind !== 'evidence/result') return false;
+              const observation = item.payload.observation;
+              if (typeof observation !== 'object' || observation === null || !('evidence' in observation)) return false;
+              const evidence = observation.evidence;
+              return Array.isArray(evidence) && evidence.some((entry: unknown) =>
+                typeof entry === 'object' && entry !== null && 'evidence_id' in entry && entry.evidence_id === evidenceId,
+              );
+            });
+            if (event) setSelectedSeq(event.seq);
+          }}
           offlineReplay={offlineReplay}
           onDecideApproval={handleDecideApproval}
           onBackToLive={handleBackToLive}

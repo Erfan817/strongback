@@ -100,7 +100,7 @@ function resolveLaunchConfig(repoRootOverride?: string): SidecarLaunchConfig {
   const repoRoot = repoRootOverride ?? resolveRepoRoot();
   return {
     repoRoot,
-    runsDir: path.join(repoRoot, 'runs'),
+    runsDir: process.env.STRONGBACK_RUNS_DIR || path.join(repoRoot, 'runs'),
     skillsDir: null,
     knowledgeDir: null,
     knowledgeDb: null,

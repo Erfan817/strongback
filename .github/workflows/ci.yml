@@ -51,6 +51,8 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - name: Install desktop dependencies
         run: npm ci
+      - name: 验证桌面演示工作区
+        run: npm test
       - name: Typecheck Electron and renderer
         run: npm run typecheck
       - name: Build Electron and renderer

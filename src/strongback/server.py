@@ -254,6 +254,10 @@ class SidecarHandler(BaseHTTPRequestHandler):
             if not _is_safe_run_id(run_id):
                 self._send_json(400, {"ok": False, "error": f"非法 run_id: {run_id!r}"})
                 return
+            if body.get("mode") == "investigation":
+                data = self.server.create_investigation(run_id, body)
+                self._send_json(201 if data.get("ok") else 400, data)
+                return
             task = str(body.get("task", ""))
             workspace = str(body.get("workspace", ""))
             raw_features = body.get("features")
@@ -581,6 +585,76 @@ class SidecarServer(ThreadingHTTPServer):
             self._spawn_run(run_id, task, workspace, reason="create_requested")
         return {"ok": True, "run_id": run_id, "status": "RUNNING"}
 
+    def create_investigation(self, run_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """从本地文件创建只读调查，启动前验证计划、登记和剧本。"""
+        from strongback.investigation import InvestigationPlan
+        from strongback.local_connectors import LocalConnectorConfig
+        from strongback.pipelines import load_scripted_model_from_file
+        from strongback.tools import Workspace
+
+        try:
+            if not _is_safe_run_id(run_id):
+                raise ValueError("非法运行 ID")
+            fields = ("workspace", "plan", "sources", "script")
+            if any(not isinstance(body.get(key), str) or not body[key].strip() for key in fields):
+                raise ValueError("缺少本地调查参数")
+            workspace = Workspace(body["workspace"])
+            plan = InvestigationPlan.model_validate_json(workspace.resolve_safe(body["plan"]).read_text(encoding="utf-8"))
+            sources = LocalConnectorConfig.model_validate_json(workspace.resolve_safe(body["sources"]).read_text(encoding="utf-8"))
+            sources.require_local_files()
+            for relative in [*sources.logs.values(), *sources.snapshots.values()]:
+                workspace.resolve_safe(relative)
+            load_scripted_model_from_file(workspace.resolve_safe(body["script"]))
+            with self._stores_lock:
+                store = self.get_store(run_id)
+                if store.events_path.exists():
+                    return {"ok": False, "error": "运行 ID 已存在"}
+                store.append("run/start", payload={
+                    "mode": "investigation", "task": plan.incident.title,
+                    "workspace": str(workspace.root), "investigation_plan": plan.to_dict(),
+                    "local_sources": sources.to_dict(), "analysis_script": body["script"],
+                })
+            self._spawn_investigation(run_id)
+            return {"ok": True, "run_id": run_id, "status": "RUNNING"}
+        except (OSError, ValueError, RuntimeError):
+            return {"ok": False, "error": "本地调查参数、文件路径或事件契约非法"}
+
+    def _spawn_investigation(self, run_id: str) -> bool:
+        """后台执行或恢复只读调查，不调用编码流程执行器。"""
+        from strongback.investigation import InvestigationPlan, InvestigationRunner
+        from strongback.local_connectors import LocalConnectorConfig, build_local_connectors
+        from strongback.pipelines import load_scripted_model_from_file
+        from strongback.tools import Workspace
+
+        with self._run_threads_lock:
+            existing = self._run_threads.get(run_id)
+            if existing is not None and existing.is_alive():
+                return False
+
+            def run() -> None:
+                try:
+                    store = self.get_store(run_id)
+                    start = next(event.payload for event in store.load_events() if event.kind == "run/start")
+                    workspace = Workspace(start["workspace"])
+                    plan = InvestigationPlan.model_validate(start["investigation_plan"])
+                    sources = LocalConnectorConfig.model_validate(start["local_sources"])
+                    sources.require_local_files()
+                    model = load_scripted_model_from_file(workspace.resolve_safe(start["analysis_script"]))
+                    InvestigationRunner(store, model, build_local_connectors(workspace, sources)).execute(plan)
+                except Exception:
+                    try:
+                        self.get_store(run_id).append("run/error", payload={"error": "本地调查执行失败，请检查文件和契约"})
+                    except (OSError, EventStoreError):
+                        print("[strongback] 无法保存本地调查失败事件", file=sys.stderr)
+                finally:
+                    with self._run_threads_lock:
+                        self._run_threads.pop(run_id, None)
+
+            thread = threading.Thread(target=run, name=f"strongback-investigation-{run_id}", daemon=True)
+            self._run_threads[run_id] = thread
+            thread.start()
+            return True
+
     def _spawn_run(self, run_id: str, task: str, workspace: str, *, reason: str) -> bool:
         """在后台线程中启动执行器；同一 run_id 已有存活线程时不重复启动。"""
         factory = self.run_factory
@@ -626,6 +700,10 @@ class SidecarServer(ThreadingHTTPServer):
             return {"ok": False, "error": f"事件日志损坏，无法 resume: {exc}"}
         if state.is_terminal:
             return {"ok": False, "error": f"任务已在终态 ({state.status})，无法 resume"}
+        start = next((event.payload for event in store.load_events() if event.kind == "run/start"), {})
+        if start.get("mode") == "investigation":
+            self._spawn_investigation(run_id)
+            return {"ok": True, "run_id": run_id, "status": store.rebuild_state().status}
         task, workspace = self._run_task_and_workspace(store)
         if state.status == "WAITING_APPROVAL":
             # 挂起审批需由 /approve 唤醒原线程；若原线程已不存在则以新建线程恢复
@@ -767,6 +845,7 @@ class SidecarServer(ThreadingHTTPServer):
                 "ok": True,
                 "run_id": run_id,
                 "events": [e.to_dict() for e in events],
+                "diagnostic": store.rebuild_diagnostic_state().to_dict(),
                 "state": {
                     "status": state.status,
                     "current_stage": state.current_stage,

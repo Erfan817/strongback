@@ -31,7 +31,7 @@ incident_intake → evidence_collection → timeline_correlation
                                       → remediation_validation
 ```
 
-当前已实现的 `issue_diagnosis → coding → review → validation` 继续作为编码排障兼容流程保留。每一次模型推理、工具调用、阶段交接与人工审批都会落盘到 `events.jsonl`。规划中的 Evidence 查询也必须沿用这条事件溯源链路，因此可以：
+当前已实现的 `issue_diagnosis → coding → review → validation` 继续作为编码排障兼容流程保留。每一次模型推理、工具调用、阶段交接与人工审批都会落盘到 `events.jsonl`。新的五阶段只读 Mock 调查已沿用这条事件溯源链路，支持查询、时间线、根因报告、修复建议和验证事件，因此可以：
 
 - 实时观察 Agent 的每一步 Trace；
 - 在崩溃或中断后从事件日志确定性恢复；
@@ -40,7 +40,7 @@ incident_intake → evidence_collection → timeline_correlation
 
 ## 核心特性
 
-> 当前 v0.1.0 已实现的能力与规划中的智能排障能力分开描述。日志、配置中心、MySQL、Redis、Kafka 连接器目前属于后续建设项。
+> 当前 v0.1.0 已实现的能力与规划中的智能排障能力分开描述。源码版 CLI 与桌面已支持本地 JSONL 日志和 JSON 配置快照调查、报告与证据回放。MySQL 固定只读统计适配器已通过离线假驱动与隔离 MySQL 8.0.43 非 TLS/TLS 互操作验证，生产接入仍待验收；Redis/Kafka 固定只读适配器已通过假客户端测试，真实集群互操作仍待建设；Loki/Nacos 已有 HTTPS 固定只读 CLI 查询和离线 Mock 测试，真实服务互操作待验证。
 
 | 能力 | 说明 |
 |---|---|
@@ -54,7 +54,7 @@ incident_intake → evidence_collection → timeline_correlation
 | **`stdio` MCP Client** | 基于标准库 `subprocess` + JSON-RPC 2.0 接入外部 MCP Server，复用 Stage ACL、事件日志与工具输出截断预算。 |
 | **离线确定性评测** | 内置 17 道离线契约回归题与四维评分器，对比 `baseline` / `skills_only` / `full` 三组配置，CI 自动执行区分度门禁。 |
 | **开箱即用的 Windows 安装包** | 内置 PyInstaller 打包的 Sidecar，不依赖本机预装 Python；用户数据（`runs/`、知识库索引、演示工作区）位于 `%APPDATA%\strongback-desktop`。 |
-| **智能排障演进方向** | 规划以 `Incident`、`Evidence`、`Hypothesis` 和 `Connector` 组织日志、配置中心、MySQL、Redis、Kafka、代码与测试结果的联合调查。当前连接器尚未接入。 |
+| **只读调查链路** | `Incident`、`Evidence`、`Hypothesis` 和 `Connector` 支持五阶段调查、证据时间线、根因报告、数值验证、事件恢复与 Replay。桌面入口仅接受本地文件和离线剧本。CLI 可在显式确认后查询 Loki/Nacos HTTPS 端点。MySQL 已完成隔离实例互操作验证，Loki/Nacos 仅通过 HTTP Mock 测试，Redis/Kafka 仅通过假客户端测试。 |
 
 ## 架构总览
 
@@ -115,6 +115,10 @@ $env:PYTHONPATH = "src"
 python -m pip install -e . pytest
 python -m strongback --version
 python -m pytest -q
+
+# 桌面离线测试与真实 Electron 调查冒烟（会打开测试窗口）
+npm --prefix desktop test
+npm --prefix desktop run test:native
 ```
 
 **2. 启动桌面端开发模式**
@@ -134,7 +138,9 @@ $env:STRONGBACK_MODEL = "gpt-4o-mini"                # 可选
 npm run dev
 ```
 
-离线演示可使用 `STRONGBACK_SCRIPT` 指向 `ScriptedModel` 剧本 JSON 文件；设置 `STRONGBACK_AUTO_RUN=1` 后，新建任务会在后台自动执行四阶段流水线。
+源码版桌面默认选择 `examples/local_incident/`，可直接通过“本地只读调查”模式使用 `plan.json`、`sources.json` 与 `analysis.json`。分析答案和日志内容均为预置合成数据，未执行真实修复。打包配置已登记该示例，尚未重新生成安装包。
+
+编码兼容流程的离线演示可使用 `STRONGBACK_SCRIPT` 指向 `ScriptedModel` 剧本 JSON 文件；设置 `STRONGBACK_AUTO_RUN=1` 后，新建任务会在后台自动执行四阶段流水线。
 
 ## CLI 速查
 
@@ -154,6 +160,12 @@ python -m strongback run `
   --workspace examples/demo_py_workspace `
   --script path\to\script.json `
   --auto-approve
+
+# 本地文件只读调查（合成日志/配置，预置模型答案，无网络访问）
+python -m strongback investigate --workspace examples/local_incident --plan plan.json --sources sources.json --script analysis.json --run-id local-investigation --json
+
+# 从事件日志回放本地调查，不重新读取数据源或调用模型
+python -m strongback investigate --workspace examples/local_incident --plan plan.json --sources sources.json --script analysis.json --run-id local-investigation --replay --json
 
 # 分层评测并生成 Markdown 报告
 python -m strongback eval --report reports/report.md

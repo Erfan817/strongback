@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "Node16",
+    "moduleResolution": "Node16",
+    "noEmit": false,
+    "outDir": "dist-test",
+    "rootDir": "src"
+  },
+  "include": ["src/components/DiagnosticReport.tsx", "src/format.ts", "src/runState.ts", "src/types.ts"]
+}

@@ -9,7 +9,11 @@ description = "LangGraph-orchestrated, event-sourced deterministic Agent Harness
 readme = "README.md"
 license = {text = "AGPL-3.0-only"}
 requires-python = ">=3.11"
-dependencies = ["langgraph"]
+dependencies = ["langgraph", "pydantic>=2,<3", "httpx>=0.27,<1"]
+
+[project.optional-dependencies]
+mysql = ["aiomysql>=0.2,<0.4"]
+middleware = ["redis>=5,<8", "aiokafka>=0.12,<1"]
 
 [project.scripts]
 strongback = "strongback.cli:main"

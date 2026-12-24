@@ -101,6 +101,14 @@ export class SidecarClient {
     });
   }
 
+  createInvestigation(payload: {
+    run_id: string; workspace: string; plan: string; sources: string; script: string;
+  }): Promise<CreateRunResponse> {
+    return this.request<CreateRunResponse>('/api/runs', {
+      method: 'POST', body: JSON.stringify({ ...payload, mode: 'investigation' }),
+    });
+  }
+
   resumeRun(runId: string): Promise<{ ok: boolean; status?: string; error?: string }> {
     return this.request(`/api/runs/${encodeURIComponent(runId)}/resume`, {
       method: 'POST',

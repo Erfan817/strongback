@@ -1,0 +1,38 @@
+{
+  "incident": {
+    "incident_id": "local-pool-demo",
+    "title": "配置变更后订单服务连接池超时",
+    "environment": "demo",
+    "service": "orders",
+    "time_range": {"start": "2026-12-24T10:00:00+08:00", "end": "2026-12-24T10:10:00+08:00"},
+    "symptoms": ["连接池等待超时"],
+    "correlation_keys": ["service"]
+  },
+  "collection": {
+    "local-config": [{
+      "query_id": "config-before", "source_type": "config", "source_name": "orders-config",
+      "query_type": "config.diff",
+      "time_range": {"start": "2026-12-24T10:00:00+08:00", "end": "2026-12-24T10:10:00+08:00"},
+      "query_scope": {"current": "after", "previous": "before"}
+    }],
+    "local-logs": [{
+      "query_id": "errors-before", "source_type": "logs", "source_name": "orders-log",
+      "query_type": "logs.count",
+      "time_range": {"start": "2026-12-24T10:00:00+08:00", "end": "2026-12-24T10:10:00+08:00"},
+      "query_scope": {"keyword": "pool timeout", "level": "ERROR"}
+    }]
+  },
+  "validation": {
+    "validation_id": "local-recovery", "remediation_id": "local-pool-rollback",
+    "queries": {"local-logs": {
+      "query_id": "errors-after", "source_type": "logs", "source_name": "orders-log",
+      "query_type": "logs.count",
+      "time_range": {"start": "2026-12-24T10:20:00+08:00", "end": "2026-12-24T10:25:00+08:00"},
+      "query_scope": {"keyword": "pool timeout", "level": "ERROR"}
+    }},
+    "checks": [{
+      "before_evidence_id": "log-count-errors-before", "after_evidence_id": "log-count-errors-after",
+      "metric": "count", "maximum": 0.0
+    }]
+  }
+}

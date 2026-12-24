@@ -18,6 +18,7 @@ interface SidebarProps {
   onSelectRun: (runId: string) => void;
   onResumeRun: (runId: string) => void;
   onCreateTask: (task: string) => Promise<void>;
+  onCreateInvestigation: (files: { plan: string; sources: string; script: string }) => Promise<void>;
   toggles: FeatureToggles;
   onToggle: (key: keyof FeatureToggles, value: boolean) => void;
   busy: boolean;
@@ -50,23 +51,32 @@ export function Sidebar({
   onSelectRun,
   onResumeRun,
   onCreateTask,
+  onCreateInvestigation,
   toggles,
   onToggle,
   busy,
 }: SidebarProps): React.JSX.Element {
   const [taskText, setTaskText] = useState('');
   const [creating, setCreating] = useState(false);
+  const [mode, setMode] = useState<'coding' | 'investigation'>('investigation');
+  const [planPath, setPlanPath] = useState('plan.json');
+  const [sourcesPath, setSourcesPath] = useState('sources.json');
+  const [scriptPath, setScriptPath] = useState('analysis.json');
   const skillCount = capabilities?.skills.length ?? 0;
   const knowledgeCount = capabilities?.knowledge.documents ?? 0;
   const mcpCount = capabilities?.mcp_servers.length ?? 0;
 
   const handleCreate = async (): Promise<void> => {
     const task = taskText.trim();
-    if (!task || creating) return;
+    if (creating || (mode === 'coding' && !task)) return;
     setCreating(true);
     try {
-      await onCreateTask(task);
-      setTaskText('');
+      if (mode === 'investigation') {
+        await onCreateInvestigation({ plan: planPath.trim(), sources: sourcesPath.trim(), script: scriptPath.trim() });
+      } else {
+        await onCreateTask(task);
+        setTaskText('');
+      }
     } finally {
       setCreating(false);
     }
@@ -83,7 +93,16 @@ export function Sidebar({
       </div>
 
       <div className="new-task">
-        <textarea
+        <select className="trace-filter-select" aria-label="任务模式" value={mode} onChange={(event) => setMode(event.target.value as 'coding' | 'investigation')}>
+          <option value="investigation">本地只读调查</option>
+          <option value="coding">编码兼容任务</option>
+        </select>
+        {mode === 'investigation' ? <>
+          <label>调查计划<input className="task-input" aria-label="调查计划路径" value={planPath} onChange={(event) => setPlanPath(event.target.value)} /></label>
+          <label>数据源登记<input className="task-input" aria-label="数据源登记路径" value={sourcesPath} onChange={(event) => setSourcesPath(event.target.value)} /></label>
+          <label>离线分析剧本<input className="task-input" aria-label="分析剧本路径" value={scriptPath} onChange={(event) => setScriptPath(event.target.value)} /></label>
+          <p className="empty-hint">路径相对于工作区，仅访问登记的本地文件。分析使用预置答案，不执行修复。</p>
+        </> : <textarea
           className="task-input"
           placeholder="描述排障任务，例如：修复 calc.py 中 ZeroDivisionError 导致的 pytest 失败"
           value={taskText}
@@ -94,14 +113,14 @@ export function Sidebar({
               void handleCreate();
             }
           }}
-        />
+        />}
         <button
           type="button"
           className="primary-button"
-          disabled={busy || creating || !taskText.trim()}
+          disabled={busy || creating || !workspace || (mode === 'coding' ? !taskText.trim() : !planPath.trim() || !sourcesPath.trim() || !scriptPath.trim())}
           onClick={() => void handleCreate()}
         >
-          {creating ? '创建中…' : '+ 新建任务'}
+          {creating ? '创建中…' : mode === 'investigation' ? '+ 新建只读调查' : '+ 新建编码任务'}
         </button>
       </div>
 

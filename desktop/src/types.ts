@@ -16,7 +16,17 @@ export type EventKind =
   | 'tool/call'
   | 'tool/result'
   | 'approval/requested'
-  | 'approval/resolved';
+  | 'approval/resolved'
+  | 'incident/created'
+  | 'evidence/query'
+  | 'evidence/result'
+  | 'hypothesis/created'
+  | 'hypothesis/updated'
+  | 'timeline/updated'
+  | 'diagnosis/proposed'
+  | 'remediation/proposed'
+  | 'validation/started'
+  | 'validation/finished';
 
 export type RunStatus =
   | 'PENDING'
@@ -26,6 +36,7 @@ export type RunStatus =
   | 'FAIL';
 
 export interface EventRecord {
+  schema_version: 1;
   seq: number;
   ts: string;
   kind: EventKind;
@@ -130,10 +141,98 @@ export interface RuntimeInfo {
   platform: string;
 }
 
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+export interface DiagnosticTimeRange {
+  start: string;
+  end: string;
+}
+
+export interface DiagnosticEvidence {
+  evidence_id: string;
+  source_type: string;
+  source_name: string;
+  query_type: string;
+  time_range: DiagnosticTimeRange;
+  query_scope: Record<string, JsonValue>;
+  observed_at: string;
+  summary: string;
+  content: Record<string, JsonValue>;
+  provenance: { connector: string; query_id: string };
+  sensitivity: 'public' | 'internal' | 'sensitive';
+  redacted: boolean;
+}
+
+export interface DiagnosticQuery {
+  query_id: string;
+  source_type: string;
+  source_name: string;
+  query_type: string;
+  time_range: DiagnosticTimeRange;
+  query_scope: Record<string, JsonValue>;
+  timeout_seconds: number;
+  max_results: number;
+  max_bytes: number;
+}
+
+export interface DiagnosticValidationPlan {
+  validation_id: string;
+  remediation_id: string;
+  queries: Record<string, DiagnosticQuery>;
+  checks: { before_evidence_id: string; after_evidence_id: string; metric: string; maximum: number }[];
+}
+
+export interface DiagnosticSnapshot {
+  incident: {
+    incident_id: string; title: string; environment: string; service: string;
+    time_range: DiagnosticTimeRange; symptoms: string[]; correlation_keys: string[];
+  } | null;
+  queries: Record<string, DiagnosticQuery>;
+  query_connectors: Record<string, string>;
+  observations: Record<string, {
+    query_id: string; ok: boolean; evidence: DiagnosticEvidence[];
+    next_cursor: string | null;
+    stats: { elapsed_ms: number; evidence_count: number; result_bytes: number } | null;
+    error: { code: 'PERMISSION_DENIED' | 'TIMEOUT' | 'QUERY_FAILED' | 'INVALID_RESULT' |
+      'RESULT_TOO_LARGE' | 'UNREDACTED_RESULT'; message: string } | null;
+  }>;
+  evidence: Record<string, DiagnosticEvidence>;
+  hypotheses: Record<string, {
+    hypothesis_id: string; statement: string; confidence: number;
+    evidence_for: string[]; evidence_against: string[]; predictions: string[]; next_queries: string[];
+  }>;
+  timeline: { evidence_id: string; time_range: DiagnosticTimeRange; summary: string }[];
+  diagnosis: {
+    root_cause_id: string; evidence_ids: string[]; facts: string[];
+    excluded_hypothesis_ids: string[]; uncertainties: string[];
+  } | null;
+  remediation: {
+    remediation_id: string; diagnosis_id: string; summary: string; evidence_ids: string[];
+  } | null;
+  validation_plan: DiagnosticValidationPlan | null;
+  validation_result: {
+    validation_id: string; status: 'PASS' | 'FAIL' | 'INCONCLUSIVE'; evidence_ids: string[]; summary: string;
+  } | null;
+  last_seq: number;
+}
+
+export interface BackendRunState {
+  status: string;
+  current_stage: string | null;
+  completed_stages: string[];
+  stage_outputs: Record<string, Record<string, unknown>>;
+  retry_count: number;
+  pending_approval: PendingApproval | null;
+  last_seq: number;
+  total_tokens: number;
+  error_message: string | null;
+}
+
 export interface ReplayResponse {
   ok: boolean;
   run_id?: string;
   events?: EventRecord[];
-  state?: RunState;
+  diagnostic?: DiagnosticSnapshot;
+  state?: BackendRunState;
   error?: string;
 }

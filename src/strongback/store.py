@@ -8,10 +8,21 @@ import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from strongback.diagnostics import DiagnosticState
+
+CURRENT_SCHEMA_VERSION = 1
+
+DIAGNOSTIC_EVENT_KINDS: frozenset[str] = frozenset({
+    "incident/created", "evidence/query", "evidence/result",
+    "hypothesis/created", "hypothesis/updated", "timeline/updated",
+    "diagnosis/proposed", "remediation/proposed", "validation/started", "validation/finished",
+})
 
 # 允许写入事件日志的标准事件类型集合
-VALID_EVENT_KINDS: frozenset[str] = frozenset(
+VALID_EVENT_KINDS: frozenset[str] = DIAGNOSTIC_EVENT_KINDS | frozenset(
     {
         "run/start",
         "run/finish",
@@ -49,10 +60,12 @@ class Event:
     kind: str
     stage: str
     payload: dict[str, Any] = field(default_factory=dict)
+    schema_version: int = CURRENT_SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
         """序列化为可写入 JSONL 的标准字典。"""
         return {
+            "schema_version": self.schema_version,
             "seq": self.seq,
             "ts": self.ts,
             "kind": self.kind,
@@ -63,6 +76,12 @@ class Event:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Event:
         """从反序列化后的字典校验并构造 Event 实例。"""
+        version = data.get("schema_version", 0)
+        if type(version) is not int or version not in {0, CURRENT_SCHEMA_VERSION}:
+            raise EventStoreError("不支持的事件 schema_version")
+        if version == 0 and isinstance(data.get("kind"), str) and data["kind"] in DIAGNOSTIC_EVENT_KINDS:
+            raise EventStoreError("诊断事件必须使用 schema_version=1")
+        # v0 与 v1 的历史字段语义相同，仅在内存补齐版本，绝不重写原始日志。
         required = ("seq", "ts", "kind", "stage", "payload")
         missing = [k for k in required if k not in data]
         if missing:
@@ -152,7 +171,16 @@ class EventStore:
                 stage=stage,
                 payload=dict(payload or {}),
             )
-            line = json.dumps(event.to_dict(), ensure_ascii=False) + "\n"
+            try:
+                line = json.dumps(event.to_dict(), ensure_ascii=False, allow_nan=False) + "\n"
+                # 固化嵌套数据，调用方后续修改原对象不会影响返回的事件。
+                event = Event.from_dict(json.loads(line))
+            except (TypeError, ValueError) as exc:
+                raise EventStoreError("事件必须包含合法 JSON 数据") from exc
+            if kind in DIAGNOSTIC_EVENT_KINDS:
+                from strongback.diagnostics import rebuild_diagnostic_state
+
+                rebuild_diagnostic_state([*self.load_events(), event])
 
             with self.events_path.open("a", encoding="utf-8", newline="\n") as fp:
                 fp.write(line)
@@ -194,10 +222,19 @@ class EventStore:
                             f"事件序列号不连续: 第 {line_no} 行期望 seq={expected_seq}，实际 seq={event.seq}"
                         )
                     expected_seq += 1
-                    if event.seq > after_seq:
-                        events.append(event)
+                    events.append(event)
 
-            return events
+            if any(event.kind in DIAGNOSTIC_EVENT_KINDS for event in events):
+                from strongback.diagnostics import rebuild_diagnostic_state
+
+                rebuild_diagnostic_state(events)
+            return [event for event in events if event.seq > after_seq]
+
+    def rebuild_diagnostic_state(self) -> DiagnosticState:
+        """仅从日志重建诊断证据投影，不调用模型与连接器。"""
+        from strongback.diagnostics import rebuild_diagnostic_state
+
+        return rebuild_diagnostic_state(self.load_events())
 
     def rebuild_state(self) -> RunState:
         """重放全部历史事件，确定性重建 RunState。"""

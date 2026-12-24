@@ -1,0 +1,5 @@
+{
+  "logs": {"orders-log": "logs.jsonl"},
+  "config_source": "orders-config",
+  "snapshots": {"before": "config_before.json", "after": "config_after.json"}
+}

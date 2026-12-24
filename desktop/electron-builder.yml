@@ -20,6 +20,8 @@ extraResources:
     to: sidecar/knowledge
   - from: ../examples/demo_py_workspace
     to: sidecar/examples/demo_py_workspace
+  - from: ../examples/local_incident
+    to: sidecar/examples/local_incident
   - from: ../LICENSE
     to: LICENSE
 

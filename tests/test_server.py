@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from strongback.cli import main as cli_main
+from strongback.domain import Incident, TimeRange
 from strongback.model import ScriptedModel
 from strongback.server import SidecarServer, is_process_alive
 from strongback.store import EventStore
@@ -105,6 +106,169 @@ def test_health_and_bearer_auth_guard(sidecar: tuple[SidecarServer, str, str]) -
     runs_code, runs_payload = _http_json(f"{base_url}/api/runs", token=token)
     assert runs_code == 200
     assert runs_payload["runs"] == []
+
+
+def test_replay_serves_versioned_diagnostic_events(
+    sidecar: tuple[SidecarServer, str, str],
+) -> None:
+    """现有 Replay 路由透明返回新诊断事件，保持旧运行态响应结构。"""
+    server, base_url, token = sidecar
+    store = server.get_store("diagnostic-replay")
+    store.append("run/start")
+    incident = Incident(
+        incident_id="inc-1", title="请求超时", environment="staging", service="orders",
+        time_range=TimeRange(start="2026-12-24T10:00:00+08:00", end="2026-12-24T10:05:00+08:00"),
+        symptoms=["HTTP 504"],
+    )
+    store.append("incident/created", "incident_intake", {"incident": incident.to_dict()})
+    before = store.events_path.read_bytes()
+    code, replay = _http_json(f"{base_url}/api/runs/diagnostic-replay/replay?after_seq=1", token=token)
+    assert code == 200
+    assert replay["ok"] is True
+    assert len(replay["events"]) == 1
+    assert replay["events"][0]["schema_version"] == 1
+    assert replay["events"][0]["payload"]["incident"] == incident.to_dict()
+    assert replay["state"]["last_seq"] == 2
+    assert replay["diagnostic"]["incident"] == incident.to_dict()
+    assert replay["diagnostic"]["last_seq"] == 2
+    assert store.events_path.read_bytes() == before
+
+
+def test_replay_diagnostic_snapshot_survives_empty_incremental_events(
+    sidecar: tuple[SidecarServer, str, str],
+) -> None:
+    """事件增量为空时，完整调查投影仍可独立展示。"""
+    from examples.mock_investigation import build_demo
+    from strongback.investigation import InvestigationRunner
+
+    server, base_url, token = sidecar
+    plan, model, connectors = build_demo()
+    store = server.get_store("complete-investigation")
+    expected = InvestigationRunner(store, model, connectors).execute(plan)
+    before = store.events_path.read_bytes()
+    code, replay = _http_json(f"{base_url}/api/runs/complete-investigation/replay?after_seq=9999", token=token)
+    assert code == 200 and replay["ok"]
+    assert replay["events"] == []
+    assert replay["diagnostic"] == expected.to_dict()
+    assert all(item["stats"]["elapsed_ms"] >= 0 for item in replay["diagnostic"]["observations"].values())
+    assert replay["diagnostic"]["validation_result"]["status"] == "PASS"
+    assert store.events_path.read_bytes() == before
+    assert model.call_count == 1
+
+
+def test_create_local_investigation_over_http_and_replay(
+    sidecar: tuple[SidecarServer, str, str],
+) -> None:
+    server, base_url, token = sidecar
+    workspace = Path(__file__).resolve().parents[1] / "examples" / "local_incident"
+    payload = {"mode": "investigation", "run_id": "http-local", "workspace": str(workspace),
+               "plan": "plan.json", "sources": "sources.json", "script": "analysis.json"}
+    code, created = _http_json(f"{base_url}/api/runs", method="POST", token=token, body=payload)
+    assert code == 201 and created["ok"]
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        state = server.get_store("http-local").rebuild_state()
+        if state.is_terminal:
+            break
+        time.sleep(0.02)
+    assert state.status == "PASS"
+    replay_code, replay = _http_json(f"{base_url}/api/runs/http-local/replay", token=token)
+    assert replay_code == 200 and replay["diagnostic"]["validation_result"]["status"] == "PASS"
+    assert replay["diagnostic"]["evidence"]["log-count-errors-before"]["content"]["count"] == 2
+    duplicate_code, duplicate = _http_json(f"{base_url}/api/runs", method="POST", token=token, body=payload)
+    assert duplicate_code == 400 and not duplicate["ok"]
+    denied_code, _ = _http_json(f"{base_url}/api/runs", method="POST", token=token, body=payload | {"run_id": "denied", "plan": "../outside.json"})
+    assert denied_code == 400
+    assert not (server.runs_root / "denied" / "events.jsonl").exists()
+
+
+def test_resume_local_investigation_from_saved_root_contract(
+    sidecar: tuple[SidecarServer, str, str], tmp_path: Path,
+) -> None:
+    """模拟根因契约落盘后进程中断，经 HTTP 恢复时不重复查询。"""
+    from strongback.investigation import InvestigationPlan, InvestigationRunner
+    from strongback.local_connectors import LocalConnectorConfig, build_local_connectors
+    from strongback.pipelines import load_scripted_model_from_file
+    from strongback.tools import Workspace
+
+    server, base_url, token = sidecar
+    root = Path(__file__).resolve().parents[1] / "examples" / "local_incident"
+    workspace = Workspace(root)
+    plan = InvestigationPlan.model_validate_json((root / "plan.json").read_text(encoding="utf-8"))
+    sources = LocalConnectorConfig.model_validate_json((root / "sources.json").read_text(encoding="utf-8"))
+    complete = EventStore(tmp_path / "completed-http-source")
+    complete.append("run/start", payload={
+        "mode": "investigation", "task": plan.incident.title, "workspace": str(root),
+        "investigation_plan": plan.to_dict(), "local_sources": sources.to_dict(), "analysis_script": "analysis.json",
+    })
+    InvestigationRunner(complete, load_scripted_model_from_file(root / "analysis.json"), build_local_connectors(workspace, sources)).execute(plan)
+    events = complete.load_events()
+    cut = next(event.seq for event in events if event.kind == "stage/end" and event.stage == "root_cause_analysis")
+    directory = server.runs_root / "resume-local"
+    directory.mkdir()
+    (directory / "events.jsonl").write_text("".join(json.dumps(event.to_dict()) + "\n" for event in events[:cut]), encoding="utf-8")
+    code, result = _http_json(f"{base_url}/api/runs/resume-local/resume", method="POST", token=token, body={})
+    assert code == 200 and result["ok"]
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        runtime = server.get_store("resume-local").rebuild_state()
+        if runtime.is_terminal:
+            break
+        time.sleep(0.02)
+    assert runtime.status == "PASS"
+    resumed = server.get_store("resume-local").load_events()
+    assert len([event for event in resumed if event.kind == "model/reply"]) == 1
+    assert len([event for event in resumed if event.kind == "evidence/query"]) == 3
+    assert len([event for event in resumed if event.kind == "diagnosis/proposed"]) == 1
+
+
+@pytest.mark.parametrize("kind,registration", [
+    ("mysql", {"source_name": "private-db", "user": "reader", "password_env": "UNSET_TEST_PASSWORD"}),
+    ("redis", {"source_name": "cache"}),
+    ("kafka", {"source_name": "events", "bootstrap_servers": ["localhost:9092"]}),
+    ("loki", {"source_name": "orders", "origin": "https://logs.invalid", "labels": {"app": "orders"}}),
+    ("nacos", {"source_name": "orders", "origin": "https://config.invalid", "data_id": "a.json", "fields": ["limit"]}),
+])
+def test_desktop_investigation_rejects_remote_registration_without_network(
+    sidecar: tuple[SidecarServer, str, str], tmp_path: Path,
+    kind: str, registration: dict[str, object],
+) -> None:
+    server, base_url, token = sidecar
+    source = Path(__file__).resolve().parents[1] / "examples" / "local_incident"
+    workspace = tmp_path / "desktop-workspace"
+    shutil.copytree(source, workspace)
+    sources = json.loads((workspace / "sources.json").read_text(encoding="utf-8"))
+    sources[kind] = registration
+    (workspace / "sources.json").write_text(json.dumps(sources), encoding="utf-8")
+    payload = {"mode": "investigation", "run_id": "no-remote", "workspace": str(workspace),
+               "plan": "plan.json", "sources": "sources.json", "script": "analysis.json"}
+    code, result = _http_json(f"{base_url}/api/runs", method="POST", token=token, body=payload)
+    assert code == 400 and not result["ok"]
+    assert not (server.runs_root / "no-remote" / "events.jsonl").exists()
+
+
+def test_resume_rejects_remote_registration_before_building_connectors(
+    sidecar: tuple[SidecarServer, str, str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """恢复从保存的登记校验，不允许通过已有事件启动远程连接器。"""
+    server, base_url, token = sidecar
+    root = Path(__file__).resolve().parents[1] / "examples" / "local_incident"
+    store = server.get_store("resume-remote")
+    store.append("run/start", payload={
+        "mode": "investigation", "task": "测试", "workspace": str(root),
+        "investigation_plan": json.loads((root / "plan.json").read_text(encoding="utf-8")),
+        "local_sources": {"loki": {"source_name": "orders", "origin": "https://logs.invalid",
+                                   "labels": {"app": "orders"}}}, "analysis_script": "analysis.json",
+    })
+    called = threading.Event()
+    monkeypatch.setattr("strongback.local_connectors.build_local_connectors", lambda *_: called.set())
+    code, result = _http_json(f"{base_url}/api/runs/resume-remote/resume", method="POST", token=token, body={})
+    assert code == 200 and result["ok"]
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not store.rebuild_state().is_terminal:
+        time.sleep(0.02)
+    assert [event.kind for event in store.load_events()] == ["run/start", "run/error"]
+    assert not called.is_set()
 
 
 def test_runs_lifecycle_validation_and_replay_resume(

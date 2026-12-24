@@ -21,7 +21,7 @@
 
 任何 Agent **严禁**以“更方便”或“最佳实践”为由违反以下约束（如需变更，必须先征得人类维护者书面同意）：
 
-1. **依赖策略：优先成熟库，显式声明，不重复造轮子**：`src/strongback/` 允许使用成熟、活跃维护的第三方运行时库（当前已引入 `langgraph`，自动携带其必需依赖 `langchain-core`）；凡新增第三方运行时依赖，必须在 `pyproject.toml` 显式声明并在本文件登记。无需为了“保持零依赖”而手写已有成熟方案的能力（例如图执行、checkpoint、中断恢复）。仍需保留的底线：不引入完整 LangChain 编排/集成层（需要具体能力时按需引入对应子包），不在测试中依赖真实大模型 API Key 或外网访问，路径沙箱与 Electron 安全隔离不得放松。
+1. **依赖策略：优先成熟库，显式声明，不重复造轮子**：`src/strongback/` 允许使用成熟、活跃维护的第三方运行时库（当前已引入 `langgraph`，自动携带其必需依赖 `langchain-core`）；凡新增第三方运行时依赖，必须在 `pyproject.toml` 显式声明并在本文件登记。当前基础运行时依赖为 `langgraph`、`pydantic>=2,<3` 和 `httpx>=0.27,<1`，分别用于图执行、严格领域对象校验和异步只读 HTTP 查询；可选 MySQL extra 声明 `aiomysql>=0.2,<0.4`，仅使用真实 MySQL 时安装，离线测试通过注入假驱动保持无网络。可选 middleware extra 声明 `redis>=5,<8`、`aiokafka>=0.12,<1`，用于 Redis/Kafka 固定只读诊断，测试注入假客户端不访问外网。无需为了“保持零依赖”而手写已有成熟方案的能力（例如图执行、checkpoint、中断恢复）。仍需保留的底线：不引入完整 LangChain 编排/集成层（需要具体能力时按需引入对应子包），不在测试中依赖真实大模型 API Key 或外网访问，路径沙箱与 Electron 安全隔离不得放松。
 2. **业务场景固定为研发测试与运行故障排查**：默认从 Python / Git / `pytest` 场景起步，后续联合分析日志、配置中心、MySQL、Redis、Kafka、代码与测试结果。严禁将默认 Skills、知识库或示例工作区改回 Android / Kotlin / Gradle，也不得把产品主线重新收窄为纯编码 Agent。
 3. **纯事件溯源（Event Sourcing）**：`runs/<run_id>/events.jsonl` 是运行态的**唯一真相源**。LangGraph `StateGraph` 只作为执行引擎，不启用持久化 checkpointer；节点内所有状态变更必须经 `EventStore.append()` 写入 `events.jsonl`（如确需引入 checkpoint，必须通过自定义 `BaseCheckpointSaver` 桥接到 `EventStore`，严禁把 LangGraph 内部 checkpoint 序列化格式当作可恢复状态来源）。所有 `resume` 与 `replay` 必须从 `events.jsonl` 确定性重建。
 4. **Skills 必须两段式加载**：初始 System Prompt 仅注入所有 Skill 的 `name + description` 目录（Catalog），严禁把多个 `SKILL.md` 正文全量塞入 System Prompt；仅进入对应阶段时按需注入匹配 Skill 正文。
@@ -75,11 +75,14 @@ D:\Strongback\
 - 阶段流转：`stage/start`、`stage/end`、`stage/retry`
 - 推理与工具：`model/reply`、`tool/call`、`tool/result`
 - 人工审批：`approval/requested`、`approval/resolved`
+- 诊断基础：`incident/created`、`evidence/query`、`evidence/result`、`hypothesis/created`、`hypothesis/updated`
+
+所有新写事件使用 `schema_version: 1`；历史缺省版本或显式 v0 的兼容事件在内存升级为 v1，不重写日志。诊断事件仅接受 v1，未知版本拒绝读取。诊断 payload 分别为 `{incident}`、`{connector, query}`、`{observation}`、`{hypothesis}`，使用领域模型和 Connector 契约。`EventStore.rebuild_diagnostic_state()` 从日志还原调查、查询、Observation、证据和假设，校验顺序、来源、预算、脱敏及引用。已实现 `timeline/updated`（`{entries}`）、`diagnosis/proposed`（`{diagnosis}`）、`remediation/proposed`（`{remediation}`）、`validation/started`（`{plan}`）、`validation/finished`（`{result}`）。诊断报告必须引用根因支持证据及排除假设的反证；验证结果从修复前后同来源、同范围的数值证据计算，返回 `PASS`、`FAIL` 或 `INCONCLUSIVE`，不接受模型直接宣布恢复。
 
 ### 4.2 流程与 Stage ACL 权限矩阵
 当前已实现的编码排障兼容流程使用严格小写下划线阶段名：`issue_diagnosis` → `coding` → `review` → `validation`（支持 `max_retries = 2` 有界回退至 `coding`）。
 
-新的产品主流程规划为：`incident_intake` → `evidence_collection` → `timeline_correlation` → `root_cause_analysis` → `remediation_validation`。领域对象、Connector 和 Evidence 契约以 `docs/08-智能排障产品与架构决策.md` 为准。新增流程在代码和测试落地前不得宣称已实现。
+新的产品主流程为：`incident_intake` → `evidence_collection` → `timeline_correlation` → `root_cause_analysis` → `remediation_validation`。`investigation.py` 已实现显式查询计划驱动的只读五阶段 Mock 链路，LangGraph 不启用 checkpointer。模型只参与根因分析，工具列表为空，所有查询由调用方计划控制，写工具无执行入口。修复仅保存建议；验证只读复查已有或 Mock 修复后证据。Sidecar/桌面已支持从显式工作区的计划、登记和离线剧本创建本地文件调查，复用 `/api/runs` 的 `mode: investigation`，后台执行与恢复不进入编码执行器。该 HTTP 入口创建与恢复仅接收本地文件登记。Loki 与 Nacos 只允许 CLI 显式登记并传入 `--allow-remote-http` 后执行只读 HTTPS 查询；CLI 可显式登记 MySQL，已完成隔离 MySQL 8.0.43 实例的非 TLS/TLS 互操作验证，生产环境账号、证书和网络策略仍需独立验收。领域对象、Connector 和 Evidence 契约以 `docs/08-智能排障产品与架构决策.md` 为准。
 
 | 阶段 (`stage`) | 允许工具（Stage ACL） | 必填结构化交接契约字段 |
 |---|---|---|
@@ -90,7 +93,7 @@ D:\Strongback\
 
 ### 4.3 Context Budget 与安全边界
 
-诊断流程新增的外部数据必须先转换为带来源、时间窗口、查询范围、脱敏状态和唯一 `evidence_id` 的 `Evidence`，根因结论必须能够引用 Evidence。
+诊断流程新增的外部数据必须先转换为带来源、时间窗口、查询范围、脱敏状态和唯一 `evidence_id` 的 `Evidence`，根因结论必须能够引用 Evidence。查询 Connector 可返回证据列表或 `ConnectorPage`，Observation 的可选 `next_cursor` 默认 null，失败不得带游标。分页结果不是完整证据，诊断保留不确定因素，验证时有后续页返回 INCONCLUSIVE。查询 Observation 可携带 `stats: {elapsed_ms, evidence_count, result_bytes}`，缺省为 null 兼容历史事件；失败交付规模为 0，成功规模必须匹配实际证据。查询范围中可识别凭据禁止落盘，连接器返回正文应先按数据源规则脱敏。
 - **工具输出截断**：超过 `4000` 字符时保留头尾各 `1500` 字符并插入截断提示。
 - **阶段切换交接**：仅注入上一阶段通过校验的结构化契约，不透传上一阶段原始对话历史。
 - **路径沙箱**：所有文件操作必须先经 `Workspace.resolve_safe(path)` 校验位于 `workspace_root` 内，拦截 `../` 与越界符号链接。
@@ -107,7 +110,7 @@ D:\Strongback\
   - `GET / POST /api/runs`
   - `GET /api/runs/{id}/events?after_seq=<int>`（SSE）
   - `POST /api/runs/{id}/resume`
-  - `GET /api/runs/{id}/replay`
+  - `GET /api/runs/{id}/replay`（新增 `diagnostic` 完整调查投影，事件增量过滤不影响投影；兼容流程返回空调查字段）
   - `POST /api/runs/{id}/approve`
   - `POST /api/shutdown`
 
@@ -231,10 +234,22 @@ python -m strongback --version
   - [ ] 录制 5 分钟演示视频
 - **下一阶段：多数据源智能排障（规划中）**
   - [x] 建设首批脱敏代码任务集（5 题，覆盖边界、退避、配置解析、配置差异与日志脱敏；真实多数据源任务仍待建设）
+  - [x] 新增 `Incident` / `Evidence` / `Hypothesis` / 只读 `Connector` 契约与离线测试
+  - [x] 诊断基础事件版本化、v0 内存升级及 `diagnostics.py` 离线 Replay（调查、查询、证据、假设、时间线、诊断报告与验证）
   - [ ] 运行首轮真实模型评测（用户选定 DeepSeek 和全量首轮，当前环境尚未设置 `DEEPSEEK_API_KEY` 与端点配置）
-  - [ ] 新增 `Incident` / `Evidence` / `Hypothesis` / `Connector` 领域模型与离线契约测试
-  - [ ] 完成配置变更 → 应用日志 → MySQL 诊断 → 根因报告 → 验证的 Mock 完整链路
-  - [ ] 接入日志、配置中心、MySQL 只读连接器
-  - [ ] 接入 Redis、Kafka 与跨系统时间线关联
-  - [ ] 增强查询超时、结果分页、脱敏、取消、成本统计和审批恢复
+  - [x] 完成配置变更 → 应用日志 → MySQL 诊断 → 根因报告 → 验证的 Mock 完整链路（`investigation.py` + `examples/mock_investigation.py`；显式计划、只读、预置证据与 ScriptedModel，不代表真实模型能力）
+  - [x] 接入本地 JSONL 日志查询/计数与 JSON 配置快照/差异只读连接器（登记文件、沙箱、脱敏、读取预算与取消；`strongback investigate` 离线入口）
+  - [x] 实现 MySQL 8 固定只读统计适配器（可选 aiomysql、TLS 默认开启、当前窗口约束、参数绑定、取消关闭连接、离线假驱动测试；已在全新临时 MySQL 8.0.43 实例验证三类查询及最小权限，已验证显式 CA 的 TLS 握手、实际加密及不可信证书拒绝）
+  - [x] 隔离 MySQL 8.0.43 实例与 aiomysql 0.3.2 实际互操作验证（`packaging/mysql_smoke.py`，三类固定查询、专用账号写拒绝，未访问已有数据库）
+  - [x] MySQL TLS 互操作与 Windows 事件循环兼容（显式 CA、主机名校验、不可信证书拒绝、实际 cipher 检查）
+  - [x] Loki/Nacos 固定 HTTPS 只读连接器、CLI 显式授权、来源绑定和离线 HTTP Mock 覆盖（真实服务互操作待验证）
+  - [x] Sidecar Replay 返回完整 `diagnostic` 调查投影与前端严格契约类型（含证据、假设、诊断与验证）
+  - [x] 桌面调查报告只读展示与证据跳转（中栏上下文/根因/反证/时间线/验证，右栏调查筛选；浏览器驱动验证）
+  - [x] 桌面/Sidecar 本地文件调查创建与事件恢复，SSE 调查事件触发合并刷新完整投影（仅离线剧本、本地数据源，不执行修复）
+  - [x] 默认调查示例与打包资源对齐、已有用户文件保护测试、真实 Electron 隔离冒烟脚本及 Sidecar .exe 调查/Replay 验证（NSIS 安装包未重新构建）
+  - [x] Redis/Kafka 固定只读适配器与 CLI 登记（Redis INFO/SLOWLOG 数值白名单，Kafka 无订阅/无 group 成员读取 offset，离线假客户端验证；真实中间件互操作待验证）
+  - [ ] 完成跨系统故障任务集与真实中间件互操作验证
+  - [x] 查询审计统计与报告展示（Observation 可选 stats 记录耗时/证据数/交付字节，Replay 校验规模并兼容旧事件）
+  - [x] 本地日志显式分页（logs.search_page、内容/查询绑定游标、条数/字节预算、过期拒绝、部分结果验证不得 PASS；输入仍受单文件预算限制）
+  - [ ] 增强流式输入分页、成本统计和审批恢复，继续完善查询超时、脱敏与取消
   - [ ] 将代码修复、配置修复和测试验证作为诊断后的可选分支

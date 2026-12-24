@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from strongback.store import EventStore, EventStoreError
+from strongback.store import Event, EventStore, EventStoreError
 
 
 def test_append_and_monotonic_seq(tmp_path: Path) -> None:
@@ -28,6 +28,7 @@ def test_append_and_monotonic_seq(tmp_path: Path) -> None:
     assert len(lines) == 5
     parsed = [json.loads(line) for line in lines]
     assert [item["seq"] for item in parsed] == [1, 2, 3, 4, 5]
+    assert all(item["schema_version"] == 1 for item in parsed)
 
 
 def test_reopen_store_continues_seq_and_rebuilds_state(tmp_path: Path) -> None:
@@ -147,3 +148,48 @@ def test_corrupted_jsonl_or_broken_seq_raises(tmp_path: Path) -> None:
     (bad_seq_dir / "events.jsonl").write_text(bad_line + "\n", encoding="utf-8")
     with pytest.raises(EventStoreError, match="序列号不连续"):
         EventStore(bad_seq_dir)
+
+
+def test_legacy_events_upgrade_in_memory_without_rewriting(tmp_path: Path) -> None:
+    """旧日志仅在内存补齐版本，追加新事件后允许混合版本回放。"""
+    legacy = {
+        "seq": 1, "ts": "2026-12-21T14:50:00+08:00", "kind": "run/start",
+        "stage": "system", "payload": {"issue": "旧运行"},
+    }
+    path = tmp_path / "events.jsonl"
+    original = json.dumps(legacy, ensure_ascii=False) + "\n"
+    path.write_text(original, encoding="utf-8")
+    store = EventStore(tmp_path)
+    assert store.load_events()[0].schema_version == 1
+    assert store.load_events()[0].to_dict()["schema_version"] == 1
+    assert path.read_text(encoding="utf-8") == original
+    assert store.append("run/finish").seq == 2
+    assert store.rebuild_state().status == "PASS"
+    assert "schema_version" not in json.loads(path.read_text(encoding="utf-8").splitlines()[0])
+    assert Event.from_dict(legacy | {"schema_version": 0}).schema_version == 1
+
+
+@pytest.mark.parametrize("version", [-1, 2, True, "1", None, 1.0])
+def test_rejects_unsupported_event_versions(version: object) -> None:
+    with pytest.raises(EventStoreError, match="schema_version"):
+        Event.from_dict({"schema_version": version})
+
+
+def test_diagnostic_events_require_explicit_version() -> None:
+    with pytest.raises(EventStoreError, match="schema_version"):
+        Event.from_dict({"kind": "incident/created"})
+
+
+def test_invalid_json_never_advances_sequence(tmp_path: Path) -> None:
+    store = EventStore(tmp_path)
+    with pytest.raises(EventStoreError, match="JSON"):
+        store.append("run/start", payload={"value": float("nan")})
+    assert store.append("run/start").seq == 1
+
+
+def test_event_payload_does_not_share_nested_input(tmp_path: Path) -> None:
+    store = EventStore(tmp_path)
+    payload = {"nested": {"value": "原值"}}
+    event = store.append("run/start", payload=payload)
+    payload["nested"]["value"] = "新值"
+    assert event.payload["nested"]["value"] == "原值"

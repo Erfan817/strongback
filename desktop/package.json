@@ -11,6 +11,8 @@
     "build:electron": "tsc -p tsconfig.electron.json",
     "build:renderer": "vite build",
     "build": "npm run build:electron && npm run build:renderer",
+    "test": "npm run build:electron && tsc -p tsconfig.test.json && node --test tests/*.test.cjs",
+    "test:native": "npm run build && node tests/run-native-smoke.cjs",
     "build:sidecar": "python ../packaging/build_sidecar.py",
     "pack:win": "npm run build && npm run build:sidecar && electron-builder --win dir --x64",
     "dist:win": "npm run build && npm run build:sidecar && electron-builder --win nsis --x64",

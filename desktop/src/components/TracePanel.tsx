@@ -11,7 +11,7 @@ interface TracePanelProps {
   injectedSkills: Record<string, string[]>;
 }
 
-type TraceFilter = 'all' | 'stage' | 'model' | 'tool' | 'approval' | 'lifecycle';
+type TraceFilter = 'all' | 'stage' | 'model' | 'tool' | 'approval' | 'lifecycle' | 'diagnostic';
 
 const FILTER_OPTIONS: Array<{ value: TraceFilter; label: string }> = [
   { value: 'all', label: '全部事件' },
@@ -20,6 +20,7 @@ const FILTER_OPTIONS: Array<{ value: TraceFilter; label: string }> = [
   { value: 'tool', label: '工具调用' },
   { value: 'approval', label: '人工审批' },
   { value: 'lifecycle', label: '任务生命周期' },
+  { value: 'diagnostic', label: '调查与证据' },
 ];
 
 function matchesFilter(event: EventRecord, filter: TraceFilter): boolean {
@@ -28,6 +29,7 @@ function matchesFilter(event: EventRecord, filter: TraceFilter): boolean {
   if (filter === 'model') return event.kind === 'model/reply';
   if (filter === 'tool') return event.kind.startsWith('tool/');
   if (filter === 'approval') return event.kind.startsWith('approval/');
+  if (filter === 'diagnostic') return /^(incident|evidence|timeline|hypothesis|diagnosis|remediation|validation)\//.test(event.kind);
   return event.kind.startsWith('run/');
 }
 

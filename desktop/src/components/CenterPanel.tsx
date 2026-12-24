@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import type { EventRecord, RunState } from '../types';
+import type { DiagnosticSnapshot, EventRecord, RunState } from '../types';
+import { DiagnosticReport } from './DiagnosticReport';
 import { formatTime, kindLabel, prettyJson, summarizeEvent } from '../format';
 import { StageBar } from './StageBar';
 import { ApprovalBar } from './ApprovalBar';
@@ -9,6 +10,8 @@ interface CenterPanelProps {
   runId: string | null;
   state: RunState | null;
   events: EventRecord[];
+  diagnostic: DiagnosticSnapshot | null;
+  onSelectEvidence: (evidenceId: string) => void;
   offlineReplay: boolean;
   onDecideApproval: (approved: boolean, reason: string) => Promise<void>;
   onBackToLive: () => void;
@@ -61,6 +64,8 @@ export function CenterPanel({
   runId,
   state,
   events,
+  diagnostic,
+  onSelectEvidence,
   offlineReplay,
   onDecideApproval,
   onBackToLive,
@@ -71,9 +76,10 @@ export function CenterPanel({
       <main className="center-panel">
         <div className="center-empty">
           <h2>Strongback 工作台</h2>
-          <p>在左侧选择 Workspace 并新建排障任务，或从历史 Runs 中选择一个运行查看四阶段闭环与 Trace 回放。</p>
+          <p>在左侧选择工作区并加载调查计划、数据源登记和离线剧本，或从历史运行中查看诊断报告与证据回放。</p>
           <ul>
-            <li>四阶段：Issue Diagnosis → Coding → Review → Validation</li>
+            <li>只读调查依次采集证据、关联时间线、形成根因报告并检查后续指标</li>
+            <li>离线剧本是预置答案，报告不会自动修改配置或代码</li>
             <li>高危工具调用（写文件 / run_tests）在执行前弹出内联审批条</li>
             <li>右栏可查看实时 SSE 事件与离线 Replay（0 次模型调用）</li>
           </ul>
@@ -104,7 +110,7 @@ export function CenterPanel({
         </div>
       </div>
 
-      <StageBar state={state} />
+      {!diagnostic?.incident && <StageBar state={state} />}
 
       {state.errorMessage && <div className="error-banner">{state.errorMessage}</div>}
 
@@ -118,6 +124,7 @@ export function CenterPanel({
       )}
 
       <div className="event-cards">
+        {diagnostic?.incident && <DiagnosticReport snapshot={diagnostic} onSelectEvidence={onSelectEvidence} />}
         {events.length === 0 && <div className="empty-hint">暂无事件</div>}
         {events.map((event) => {
           if (event.kind === 'tool/call' || event.kind === 'tool/result') {

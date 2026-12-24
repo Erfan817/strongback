@@ -86,9 +86,36 @@ export function summarizeEvent(event: EventRecord): string {
       return `结束：${String(p.status ?? 'PASS')}`;
     case 'run/error':
       return String(p.error ?? 'error');
+    case 'incident/created':
+      return String(asRecord(p.incident).title ?? '调查已创建');
+    case 'evidence/query':
+      return `${String(p.connector ?? '')} · ${String(asRecord(p.query).query_type ?? '')}`;
+    case 'evidence/result': {
+      const observation = asRecord(p.observation);
+      const evidence = observation.evidence;
+      return `${String(observation.query_id ?? '')} · ${observation.ok === true ? `${Array.isArray(evidence) ? evidence.length : 0} 条证据` : String(asRecord(observation.error).code ?? '查询失败')}`;
+    }
+    case 'timeline/updated':
+      return `时间线 ${Array.isArray(p.entries) ? p.entries.length : 0} 项`;
+    case 'hypothesis/created':
+    case 'hypothesis/updated':
+      return String(asRecord(p.hypothesis).statement ?? '根因假设');
+    case 'diagnosis/proposed':
+      return `主要假设 ${String(asRecord(p.diagnosis).root_cause_id ?? '')}`;
+    case 'remediation/proposed':
+      return String(asRecord(p.remediation).summary ?? '修复建议');
+    case 'validation/started':
+      return `开始指标检查 ${String(asRecord(p.plan).validation_id ?? '')}`;
+    case 'validation/finished':
+      return `${String(asRecord(p.result).status ?? '')} · ${String(asRecord(p.result).summary ?? '')}`;
     default:
       return '';
   }
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown> : {};
 }
 
 function summarizeArgs(args: unknown): string {

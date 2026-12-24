@@ -17,5 +17,6 @@ Thumbs.db
 desktop/node_modules/
 desktop/dist/
 desktop/dist-electron/
+desktop/dist-test/
 desktop/release/
 *.tsbuildinfo

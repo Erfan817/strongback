@@ -962,6 +962,24 @@ pre {
   overflow-y: auto;
 }
 
+.diagnostic-report {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+  margin-bottom: 16px;
+  overflow-wrap: anywhere;
+}
+
+.diagnostic-report h2 { margin: 0 0 8px; font-size: 17px; }
+.diagnostic-report h3 { margin: 20px 0 8px; font-size: 14px; }
+.diagnostic-report h4 { margin: 12px 0 6px; font-size: 13px; }
+.diagnostic-context { color: var(--muted); }
+.diagnostic-report details { border-top: 1px solid var(--border); padding: 10px 0; }
+.diagnostic-report summary { cursor: pointer; }
+.diagnostic-report pre { margin: 8px 0; max-height: 300px; overflow: auto; }
+.diagnostic-evidence-links { display: inline-flex; flex-wrap: wrap; gap: 8px; }
+
 .detail-row {
   display: flex;
   gap: 8px;

@@ -169,6 +169,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_parser.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 格式输出")
 
+    investigate_parser = subparsers.add_parser("investigate", help="按显式计划运行本地文件只读调查")
+    investigate_parser.add_argument("--workspace", required=True, help="登记文件所在的工作区")
+    investigate_parser.add_argument("--plan", required=True, help="工作区内的 InvestigationPlan JSON 路径")
+    investigate_parser.add_argument("--sources", required=True, help="工作区内的连接器登记 JSON 路径")
+    investigate_parser.add_argument("--allow-remote-http", action="store_true", help="允许查询已核对登记的 Loki 和 Nacos HTTPS 服务")
+    investigate_parser.add_argument("--script", required=True, help="工作区内的 ScriptedModel JSON 回复列表路径")
+    investigate_parser.add_argument("--run-id", required=True, help="运行 ID")
+    investigate_parser.add_argument("--runs-dir", default="runs", help="运行日志根目录")
+    investigate_parser.add_argument("--replay", action="store_true", help="只读重建，不读取数据源和模型剧本")
+    investigate_parser.add_argument("--json", dest="as_json", action="store_true", help="输出完整调查投影")
+
     eval_parser = subparsers.add_parser(
         "eval",
         help="运行 baseline / skills_only / full 三组对照评测并生成报告",
@@ -648,6 +659,56 @@ def _handle_bench(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_investigate(args: argparse.Namespace) -> int:
+    """运行本地显式计划，命令默认不连接模型外网、不执行任何修复。"""
+    from strongback.investigation import InvestigationPlan, InvestigationRunner
+    from strongback.local_connectors import LocalConnectorConfig, build_local_connectors
+    from strongback.pipelines import load_scripted_model_from_file
+    from strongback.tools import SandboxError, Workspace
+
+    if not args.run_id or any(character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for character in args.run_id):
+        print("[ERROR] run-id 仅允许英文字母、数字、下划线和连字符", file=sys.stderr)
+        return 1
+    try:
+        store = EventStore(Path(args.runs_dir) / args.run_id)
+        if args.replay:
+            if not store.events_path.exists():
+                raise ValueError("未找到可回放的调查日志")
+            state = store.rebuild_diagnostic_state()
+        else:
+            workspace = Workspace(args.workspace)
+            plan = InvestigationPlan.model_validate_json(workspace.resolve_safe(args.plan).read_text(encoding="utf-8"))
+            sources = LocalConnectorConfig.model_validate_json(workspace.resolve_safe(args.sources).read_text(encoding="utf-8"))
+            model = load_scripted_model_from_file(workspace.resolve_safe(args.script))
+            if (sources.loki or sources.nacos) and not args.allow_remote_http:
+                print("[ERROR] 请核对登记的 Loki / Nacos 地址后显式传入 --allow-remote-http", file=sys.stderr)
+                return 1
+            connectors = build_local_connectors(workspace, sources)
+            state = InvestigationRunner(store, model, connectors).execute(plan)
+        payload = {
+            "run_id": args.run_id, "status": store.rebuild_state().status,
+            "offline_replay": args.replay,
+            "observations": {key: item.to_dict() for key, item in state.observations.items()},
+            "incident": state.incident.to_dict() if state.incident else None,
+            "evidence": {key: item.to_dict() for key, item in state.evidence.items()},
+            "timeline": [item.to_dict() for item in state.timeline],
+            "hypotheses": {key: item.to_dict() for key, item in state.hypotheses.items()},
+            "diagnosis": state.diagnosis.to_dict() if state.diagnosis else None,
+            "remediation": state.remediation.to_dict() if state.remediation else None,
+            "validation": state.validation_result.to_dict() if state.validation_result else None,
+        }
+        if args.as_json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(f"只读调查 {args.run_id} 状态 {payload['status']}，证据 {len(state.evidence)} 条")
+            if state.validation_result:
+                print(state.validation_result.summary)
+        return 0 if payload["status"] == "PASS" else 1
+    except (OSError, ValueError, SandboxError, EventStoreError, ModelError):
+        print("[ERROR] 本地调查失败，请检查计划、登记路径、剧本和事件契约", file=sys.stderr)
+        return 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI 主入口函数。"""
     parser = build_parser()
@@ -697,6 +758,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.command == "run":
         return _handle_run(args)
+    if args.command == "investigate":
+        return _handle_investigate(args)
     if args.command == "eval":
         return _handle_eval(args)
     if args.command == "bench":
